@@ -1,0 +1,6 @@
+{
+  "name": "My Business Manager",
+  "description": "Offline-first inventory, stock purchasing, and FIFO pricing manager in KSh for small businesses in Kenya.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

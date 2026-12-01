@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0B1528"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" stroke="#1E3356" stroke-width="4"/>
+  <!-- Stylized Inventory Cube & Ledger Mark -->
+  <path d="M256 108L388 182V330L256 404L124 330V182L256 108Z" fill="#111E36" stroke="#FFFFFF" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M124 182L256 256L388 182" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256 256V404" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round"/>
+  <!-- Subtle Emerald Growth / Margin Accent -->
+  <path d="M196 146L328 220" stroke="#10B981" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="348" cy="306" r="24" fill="#10B981"/>
+</svg>
