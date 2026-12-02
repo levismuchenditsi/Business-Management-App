@@ -685,6 +685,7 @@ export interface InventoryReport {
     openingQty: number;
     purchasedQty: number;
     returnedQty: number;
+    netSoldQty: number;
     soldQty: number;
     damagedLostQty: number;
     otherAdjustmentNetQty: number;
@@ -849,7 +850,8 @@ export function computeInventoryReport(params: {
       openingQty: row.openingQty,
       purchasedQty: row.purchasedQty,
       returnedQty: row.returnedQty,
-      soldQty: row.soldQty,
+      netSoldQty: row.netSoldQty,
+      soldQty: row.netSoldQty,
       damagedLostQty: row.damagedLostQty,
       otherAdjustmentNetQty: row.otherAdjustmentNetQty,
       currentStock: row.batchStock,

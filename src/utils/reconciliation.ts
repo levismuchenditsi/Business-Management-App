@@ -124,7 +124,8 @@ export function planBatchRestorationForReturnLine(
 
 /**
  * Builds the full reconciliation row per product:
- * Opening + Purchased + Returned - Sold - Damaged/Lost + OtherAdj = Current Stock
+ * Opening + Purchased - Net Sold - Damaged/Lost + OtherAdj = Current Stock
+ * (Returned is informational only, already deducted from Net Sold.)
  */
 export function buildProductReconciliation(
   products: Product[],
@@ -134,9 +135,7 @@ export function buildProductReconciliation(
   customerReturns: CustomerReturn[],
   stockAdjustments: StockAdjustment[]
 ): ProductReconciliationRow[] {
-  // Active sales only? Note: reversed sales restored their stock via reversal,
-  // so counting only active sales matches net sold units (or counting all sales minus reversals yields identical net).
-  // Using active sales in Sold directly reflects net non-reversed sales!
+  // Reversed sales restored their stock via reversal, so active sales reflect non-reversed sales.
   const activeSales = sales.filter((s) => s.status === 'active');
 
   return products.map((product) => {
@@ -154,12 +153,14 @@ export function buildProductReconciliation(
       }
     }
 
-    let soldQty = 0;
+    let grossSoldQty = 0;
     for (const sale of activeSales) {
       for (const item of sale.items) {
-        if (item.productId === product.id) soldQty += item.quantity;
+        if (item.productId === product.id) grossSoldQty += item.quantity;
       }
     }
+
+    const netSoldQty = Math.max(0, grossSoldQty - returnedQty);
 
     let damagedLostQty = 0;
     let otherAdjustmentNetQty = 0;
@@ -178,9 +179,8 @@ export function buildProductReconciliation(
     const openingQty = 0;
     const reconciledStock =
       openingQty +
-      purchasedQty +
-      returnedQty -
-      soldQty -
+      purchasedQty -
+      netSoldQty -
       damagedLostQty +
       otherAdjustmentNetQty;
 
@@ -201,7 +201,9 @@ export function buildProductReconciliation(
       openingQty,
       purchasedQty,
       returnedQty,
-      soldQty,
+      grossSoldQty,
+      netSoldQty,
+      soldQty: netSoldQty,
       damagedLostQty,
       otherAdjustmentNetQty,
       reconciledStock,

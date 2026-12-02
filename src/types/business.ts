@@ -354,6 +354,8 @@ export interface ProductReconciliationRow {
   openingQty: number;
   purchasedQty: number;
   returnedQty: number;
+  grossSoldQty: number;
+  netSoldQty: number;
   soldQty: number;
   damagedLostQty: number;
   otherAdjustmentNetQty: number; // + for surplus, - for shortage/other out

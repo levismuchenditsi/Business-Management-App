@@ -838,36 +838,42 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
           <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111E36] overflow-hidden">
             {inventorySubTab === 'valuation' && (
-              <DataTable
-                headers={[
-                  'Product',
-                  'SKU',
-                  'Purchased',
-                  'Returned',
-                  'Sold',
-                  'Dmg/Lost',
-                  'Other Adj',
-                  'On Hand',
-                  'Status',
-                  'Cost Value',
-                  'Sell Value',
-                ]}
-                numericCols={[2, 3, 4, 5, 6, 7, 9, 10]}
-                emptyText="No products added yet."
-                rows={inventoryReport.items.map((i) => [
-                  i.productName,
-                  i.sku,
-                  i.purchasedQty,
-                  i.returnedQty,
-                  i.soldQty,
-                  i.damagedLostQty,
-                  i.otherAdjustmentNetQty,
-                  i.currentStock,
-                  i.status,
-                  formatKsh(i.costValue),
-                  formatKsh(i.sellingValue),
-                ])}
-              />
+              <div>
+                <div className="border-b border-slate-100 dark:border-slate-800 px-4 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <strong>Returned (info)</strong> is already deducted from <strong>Net Sold</strong>.
+                  Stock formula: Opening + Purchased − Net Sold − Damaged/Lost ± Other Adj = On Hand.
+                </div>
+                <DataTable
+                  headers={[
+                    'Product',
+                    'SKU',
+                    'Purchased',
+                    'Returned (info)',
+                    'Net Sold',
+                    'Dmg/Lost',
+                    'Other Adj',
+                    'On Hand',
+                    'Status',
+                    'Cost Value',
+                    'Sell Value',
+                  ]}
+                  numericCols={[2, 3, 4, 5, 6, 7, 9, 10]}
+                  emptyText="No products added yet."
+                  rows={inventoryReport.items.map((i) => [
+                    i.productName,
+                    i.sku,
+                    i.purchasedQty,
+                    i.returnedQty,
+                    i.netSoldQty,
+                    i.damagedLostQty,
+                    i.otherAdjustmentNetQty,
+                    i.currentStock,
+                    i.status,
+                    formatKsh(i.costValue),
+                    formatKsh(i.sellingValue),
+                  ])}
+                />
+              </div>
             )}
 
             {inventorySubTab === 'movement' && (

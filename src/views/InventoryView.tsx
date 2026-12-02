@@ -381,8 +381,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <th className="px-4 py-3 font-semibold">Product</th>
                       <th className="px-3 py-3 font-semibold text-right">Open</th>
                       <th className="px-3 py-3 font-semibold text-right">+ Purch</th>
-                      <th className="px-3 py-3 font-semibold text-right">+ Ret</th>
-                      <th className="px-3 py-3 font-semibold text-right">- Sold</th>
+                      <th className="px-3 py-3 font-semibold text-right">
+                        <div>Returned</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          already deducted from Net Sold
+                        </div>
+                      </th>
+                      <th className="px-3 py-3 font-semibold text-right">- Net Sold</th>
                       <th className="px-3 py-3 font-semibold text-right">- Dmg/Lost</th>
                       <th className="px-3 py-3 font-semibold text-right">Other Adj</th>
                       <th className="px-3 py-3 font-semibold text-right">= Stock</th>
@@ -433,11 +438,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                             {row.purchasedQty}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                          <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {row.returnedQty}
                           </td>
                           <td className="px-3 py-3 text-right font-mono tabular-nums">
-                            {row.soldQty}
+                            {row.netSoldQty}
                           </td>
                           <td className="px-3 py-3 text-right font-mono tabular-nums text-red-600 dark:text-red-400">
                             {row.damagedLostQty}
@@ -551,8 +556,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <div className="grid grid-cols-3 gap-2 border-t border-slate-200/70 dark:border-slate-800 pt-2.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         <div>Open: {row.openingQty}</div>
                         <div>+Purch: {row.purchasedQty}</div>
-                        <div>+Ret: {row.returnedQty}</div>
-                        <div>-Sold: {row.soldQty}</div>
+                        <div>-Net Sold: {row.netSoldQty}</div>
                         <div>-Dmg/Lost: {row.damagedLostQty}</div>
                         <div>
                           Other:{' '}
@@ -560,6 +564,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             ? `+${row.otherAdjustmentNetQty}`
                             : row.otherAdjustmentNetQty}
                         </div>
+                        <div className="text-slate-500 dark:text-slate-400">
+                          Returned: {row.returnedQty}
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Returned ({row.returnedQty}): info only, already deducted from Net Sold
                       </div>
 
                       <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-slate-800 pt-2.5 text-xs">

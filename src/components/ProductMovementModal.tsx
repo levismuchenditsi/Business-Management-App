@@ -84,13 +84,18 @@ export const ProductMovementModal: React.FC<ProductMovementModalProps> = ({
                 {row.reconciledStock} units ({formatKsh(row.stockValueAtCost)})
               </span>
             </div>
-            <div className="font-mono tabular-nums text-[11px] text-slate-300 border-t border-white/10 pt-2">
-              Open {row.openingQty} + Purch {row.purchasedQty} + Ret {row.returnedQty} − Sold{' '}
-              {row.soldQty} − Dmg/Lost {row.damagedLostQty}{' '}
-              {row.otherAdjustmentNetQty >= 0
-                ? `+ Other ${row.otherAdjustmentNetQty}`
-                : `− Other ${Math.abs(row.otherAdjustmentNetQty)}`}{' '}
-              = {row.reconciledStock}
+            <div className="font-mono tabular-nums text-[11px] text-slate-300 border-t border-white/10 pt-2 space-y-1">
+              <div>
+                Open {row.openingQty} + Purch {row.purchasedQty} − Net Sold {row.netSoldQty} −
+                Dmg/Lost {row.damagedLostQty}{' '}
+                {row.otherAdjustmentNetQty >= 0
+                  ? `+ Other ${row.otherAdjustmentNetQty}`
+                  : `− Other ${Math.abs(row.otherAdjustmentNetQty)}`}{' '}
+                = {row.reconciledStock}
+              </div>
+              <div className="text-slate-400">
+                Net sold {row.netSoldQty} (sold {row.grossSoldQty} - returned {row.returnedQty})
+              </div>
             </div>
           </div>
 
