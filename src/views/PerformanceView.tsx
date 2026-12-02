@@ -759,26 +759,38 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111E36] p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Still to Recover
+              {report.investmentRecovery.isCapitalRecovered
+                ? 'Capital Recovered'
+                : 'Still to Recover'}
             </span>
             <MetricInfoButton
               id="info-recovery-top"
-              title="Investment Recovery"
-              meaning="How much of the money you personally put into the business still remains to be earned back through net profit."
-              formula="max(0, Total Owner Capital Put In − Cumulative Net Profit to Date)."
+              title="Investment Recovery (Real Cash)"
+              meaning="Checks whether the real cash you actually have in hand covers the money you put into the business. Stock on your shelves and unpaid customer balances are not counted until they become cash in hand."
+              formula="Money I Have = Cash on Hand. Capital Recovered % = min(100, Money I Have ÷ Owner Capital × 100). Still to Recover = max(0, Owner Capital − Money I Have)."
               activeId={openInfoId}
               onToggle={toggleInfo}
             />
           </div>
-          <div className="mt-1.5 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
+          <div
+            className={`mt-1.5 font-mono tabular-nums text-xl font-bold ${
+              report.investmentRecovery.isCapitalRecovered
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-slate-900 dark:text-white'
+            }`}
+          >
             {report.investmentRecovery.totalInvestedCapital === 0
               ? 'Not set'
-              : formatKsh(report.investmentRecovery.amountStillToRecover)}
+              : report.investmentRecovery.isCapitalRecovered
+                ? formatKsh(report.investmentRecovery.cashAboveCapital)
+                : formatKsh(report.investmentRecovery.amountStillToRecover)}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {report.investmentRecovery.totalInvestedCapital === 0
               ? 'Add owner capital to track'
-              : `${report.investmentRecovery.recoveryPct}% of ${formatKsh(report.investmentRecovery.totalInvestedCapital)} recovered`}
+              : report.investmentRecovery.isCapitalRecovered
+                ? `100% recovered · Cash above capital`
+                : `${report.investmentRecovery.recoveryPct}% of ${formatKsh(report.investmentRecovery.totalInvestedCapital)} recovered`}
           </div>
         </div>
       </section>
@@ -1178,14 +1190,14 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                 </h2>
               </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Progress earning back the money you personally put in
+                Real cash on hand compared with the money you put in
               </p>
             </div>
             <MetricInfoButton
               id="info-investment-recovery"
-              title="Investment Recovery"
-              meaning="Tracks how much of your personal investment has been earned back through net profit, and estimates how much more sales are needed at your recent profit margin."
-              formula="Still to Recover = max(0, Owner Capital − Net Profit to Date). Sales Needed = Still to Recover ÷ Recent Net Margin %."
+              title="Investment Recovery (Real Cash)"
+              meaning="This checks whether the real cash you actually have in hand covers the money you personally put into the business. Cash you spent to buy stock is not lost — it is sitting on your shelves until you sell it. Money customers still owe you is also not counted until they pay."
+              formula="Money I Have = Cash on Hand (Owner Capital + Customer Payments + Other Income − Supplier Payments − Expenses Paid − Cash Refunds − Other Expenses). Capital Recovered % = min(100, Money I Have ÷ Owner Capital × 100). Still to Recover = max(0, Owner Capital − Money I Have)."
               activeId={openInfoId}
               onToggle={toggleInfo}
             />
@@ -1193,37 +1205,55 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
 
           <div className="grid grid-cols-3 gap-2.5 text-xs">
             <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] p-3">
-              <div className="text-slate-500 dark:text-slate-400">Put In</div>
+              <div className="text-slate-500 dark:text-slate-400">Owner Capital</div>
               <div className="mt-0.5 font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                 {formatKsh(report.investmentRecovery.totalInvestedCapital)}
               </div>
             </div>
             <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] p-3">
-              <div className="text-slate-500 dark:text-slate-400">Net Profit</div>
+              <div className="text-slate-500 dark:text-slate-400">Money I Have</div>
               <div
                 className={`mt-0.5 font-mono tabular-nums font-bold ${
-                  report.investmentRecovery.cumulativeNetProfit >= 0
+                  report.investmentRecovery.isCapitalRecovered
                     ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-red-600 dark:text-red-400'
+                    : report.investmentRecovery.moneyIHave < 0
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-slate-900 dark:text-white'
                 }`}
               >
-                {formatKsh(report.investmentRecovery.cumulativeNetProfit)}
+                {formatKsh(report.investmentRecovery.moneyIHave)}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] p-3">
-              <div className="text-slate-500 dark:text-slate-400">Still to Recover</div>
-              <div className="mt-0.5 font-mono tabular-nums font-bold text-slate-900 dark:text-white">
-                {formatKsh(report.investmentRecovery.amountStillToRecover)}
+            {report.investmentRecovery.isCapitalRecovered ? (
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
+                <div className="text-emerald-800 dark:text-emerald-300">Cash above capital</div>
+                <div className="mt-0.5 font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatKsh(report.investmentRecovery.cashAboveCapital)}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] p-3">
+                <div className="text-slate-500 dark:text-slate-400">Still to Recover</div>
+                <div className="mt-0.5 font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {formatKsh(report.investmentRecovery.amountStillToRecover)}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Progress bar */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                Recovery Progress
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  Capital recovered
+                </span>
+                {report.investmentRecovery.isCapitalRecovered && (
+                  <span className="rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    Capital recovered
+                  </span>
+                )}
+              </div>
               <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
                 {report.investmentRecovery.recoveryPct}%
               </span>
@@ -1236,11 +1266,22 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
             </div>
           </div>
 
-          {/* Sales Needed & Estimate Notice */}
+          {/* Status & Sales Needed Estimate */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] p-3.5 space-y-2 text-xs">
-            <div className="font-semibold text-slate-900 dark:text-white">
-              {report.investmentRecovery.recoveryStatusMessage}
-            </div>
+            {report.investmentRecovery.isCapitalRecovered ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Capital recovered
+                </span>
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  Cash above your capital: {formatKsh(report.investmentRecovery.cashAboveCapital)}
+                </span>
+              </div>
+            ) : (
+              <div className="font-semibold text-slate-900 dark:text-white">
+                {report.investmentRecovery.recoveryStatusMessage}
+              </div>
+            )}
             <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
               {report.investmentRecovery.recoveryExplanation}
             </p>
@@ -1249,7 +1290,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                 <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">
-                      Estimated Sales Needed ({report.investmentRecovery.referenceWindowLabel})
+                      Sales Needed (Estimate · {report.investmentRecovery.referenceWindowLabel})
                     </div>
                     <div className="font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-white">
                       {formatKsh(report.investmentRecovery.salesNeededToRecover)}
@@ -1258,7 +1299,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                   {report.investmentRecovery.estimatedRecoveryDate && (
                     <div className="text-right">
                       <div className="text-slate-500 dark:text-slate-400">
-                        Estimated Recovery Date (Estimate)
+                        Recovery Date (Estimate)
                       </div>
                       <div className="font-semibold text-emerald-700 dark:text-emerald-400">
                         {formatNairobiDate(report.investmentRecovery.estimatedRecoveryDate)} (~
@@ -1268,6 +1309,36 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                   )}
                 </div>
               )}
+          </div>
+
+          {/* Three separate lines clearly labelled as NOT in hand yet */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1528] p-3.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Not in hand yet
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Not counted in Money I Have
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
+              <span>Customers still owe you:</span>
+              <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                {formatKsh(report.investmentRecovery.customersStillOwe)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
+              <span>Stock on your shelves (at cost):</span>
+              <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                {formatKsh(report.investmentRecovery.stockOnShelvesCost)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
+              <span>You still owe suppliers:</span>
+              <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                {formatKsh(report.investmentRecovery.youStillOweSuppliers)}
+              </span>
+            </div>
           </div>
         </section>
       </div>

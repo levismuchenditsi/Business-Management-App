@@ -169,10 +169,16 @@ export interface CapitalTiedUpSummary {
 
 export interface InvestmentRecoverySummary {
   totalInvestedCapital: number; // integer KSh
+  moneyIHave: number; // integer KSh (= cashOnHand, real money only)
   cumulativeNetProfit: number; // integer KSh
   recoveredAmount: number; // integer KSh
   amountStillToRecover: number; // integer KSh
+  cashAboveCapital: number; // integer KSh (moneyIHave - totalInvestedCapital)
+  isCapitalRecovered: boolean;
   recoveryPct: number; // 0..100
+  customersStillOwe: number; // integer KSh (NOT in hand yet)
+  stockOnShelvesCost: number; // integer KSh (NOT in hand yet)
+  youStillOweSuppliers: number; // integer KSh (NOT in hand yet)
   referenceWindowLabel: string;
   referenceNetMarginPct: number;
   salesNeededToRecover: number | null; // null if cannot estimate
@@ -757,7 +763,7 @@ export function computeBusinessPerformanceReport(params: {
   };
 
   // --------------------------------------------------------------------------
-  // 4. INVESTMENT RECOVERY
+  // 4 & 6 PRE-CALCULATION: REAL CASH ON HAND & BALANCES (NO PROFIT CHANGES)
   // --------------------------------------------------------------------------
   const totalInvestedCapital = params.ownerCapital.reduce((acc, c) => acc + c.amount, 0);
   const allTimeProfit = computeProfitSummary({
@@ -767,11 +773,54 @@ export function computeBusinessPerformanceReport(params: {
     stockAdjustments: params.stockAdjustments,
   });
   const cumulativeNetProfit = allTimeProfit.netProfit;
-  const amountStillToRecover = Math.max(0, totalInvestedCapital - cumulativeNetProfit);
-  const recoveredAmount = Math.min(totalInvestedCapital, Math.max(0, cumulativeNetProfit));
+
+  const ownerCapitalIn = totalInvestedCapital;
+  const customerPaymentsReceived = params.salePayments
+    .filter((sp) => activeSaleIds.has(sp.saleId))
+    .reduce((acc, sp) => acc + sp.amount, 0);
+  const otherIncomeReceived = activeExpenses
+    .filter((e) => e.entryKind === 'other_income')
+    .reduce((acc, e) => acc + e.amount, 0);
+  const supplierPaymentsMade = params.supplierPayments.reduce((acc, sp) => acc + sp.amount, 0);
+  const operatingExpensesPaid = activeExpenses
+    .filter((e) => e.entryKind === 'operating_expense')
+    .reduce((acc, e) => acc + e.amount, 0);
+  const customerRefundsOut = params.customerReturns.reduce(
+    (acc, r) => acc + r.cashRefundOut,
+    0
+  );
+  const otherExpensesPaid = activeExpenses
+    .filter((e) => e.entryKind === 'other_expense')
+    .reduce((acc, e) => acc + e.amount, 0);
+
+  const totalCashIn = ownerCapitalIn + customerPaymentsReceived + otherIncomeReceived;
+  const totalCashOut =
+    supplierPaymentsMade + operatingExpensesPaid + customerRefundsOut + otherExpensesPaid;
+  const cashOnHand = totalCashIn - totalCashOut;
+
+  const unpaidSupplierBalances = params.purchases.reduce((acc, pur) => {
+    const summary = getPurchasePaymentSummary(pur, params.supplierPayments);
+    return acc + summary.outstandingBalance;
+  }, 0);
+
+  const customersStillOwe = activeSales.reduce((acc, sale) => {
+    const net = getSaleNetMetrics(sale, params.customerReturns);
+    return acc + net.netOutstandingBalance;
+  }, 0);
+  const stockOnShelvesCost = capitalTiedUp.totalInventoryCost;
+  const youStillOweSuppliers = unpaidSupplierBalances;
+
+  // --------------------------------------------------------------------------
+  // 4. INVESTMENT RECOVERY (REAL MONEY ONLY: MONEY I HAVE = CASH ON HAND)
+  // --------------------------------------------------------------------------
+  const moneyIHave = cashOnHand;
+  const amountStillToRecover = Math.max(0, totalInvestedCapital - moneyIHave);
+  const recoveredAmount = Math.min(totalInvestedCapital, Math.max(0, moneyIHave));
+  const cashAboveCapital = moneyIHave - totalInvestedCapital;
+  const isCapitalRecovered = totalInvestedCapital > 0 && moneyIHave >= totalInvestedCapital;
   const recoveryPct =
     totalInvestedCapital > 0
-      ? Math.min(100, Math.max(0, Math.round((cumulativeNetProfit / totalInvestedCapital) * 1000) / 10))
+      ? Math.min(100, Math.max(0, Math.round((moneyIHave / totalInvestedCapital) * 1000) / 10))
       : 0;
 
   // Last 3 months (rolling 90 days) profit margin for recovery estimate, falling back to all data
@@ -806,25 +855,29 @@ export function computeBusinessPerformanceReport(params: {
   if (totalInvestedCapital === 0) {
     recoveryStatusMessage = 'Not enough data yet — record how much money you put into the business.';
     recoveryExplanation =
-      'Add your starting money and any top-ups under Owner Capital to track how much has come back as net profit.';
-  } else if (amountStillToRecover === 0) {
+      'Add your starting money and any top-ups under Owner Capital to compare real cash on hand against what you invested.';
+  } else if (isCapitalRecovered) {
     salesNeededToRecover = 0;
     canEstimateRecovery = true;
-    recoveryStatusMessage = 'Capital recovered — you have earned back your investment.';
+    recoveryStatusMessage = 'Capital recovered';
     recoveryExplanation =
-      'Your total net profit to date meets or exceeds all the owner capital you put into the business.';
+      cashAboveCapital > 0
+        ? `You have KSh ${moneyIHave.toLocaleString('en-KE')} in cash on hand against KSh ${totalInvestedCapital.toLocaleString('en-KE')} put in (KSh ${cashAboveCapital.toLocaleString('en-KE')} above your capital).`
+        : `You have KSh ${moneyIHave.toLocaleString('en-KE')} in cash on hand, covering all KSh ${totalInvestedCapital.toLocaleString('en-KE')} you put in.`;
   } else if (refRevenue <= 0 || refNetProfit <= 0) {
     salesNeededToRecover = null;
     canEstimateRecovery = false;
-    recoveryStatusMessage = 'Not yet profitable. Recovery cannot be estimated';
+    recoveryStatusMessage = `Still to recover: KSh ${amountStillToRecover.toLocaleString('en-KE')}. Sales needed cannot be estimated yet.`;
     recoveryExplanation =
-      'Because net profit over your recent period is zero or negative, additional sales at this rate would not pay back your invested money yet.';
+      stockOnShelvesCost > 0
+        ? 'Recent net profit is zero or negative, so sales needed cannot be estimated yet. Cash used to buy stock is not lost — it is sitting on your shelves until sold.'
+        : 'Because net profit over your recent period is zero or negative, sales needed cannot be estimated yet.';
   } else {
     const netMarginRatio = refNetProfit / refRevenue;
     salesNeededToRecover = Math.round(amountStillToRecover / netMarginRatio);
     canEstimateRecovery = true;
-    recoveryStatusMessage = `Need KSh ${salesNeededToRecover.toLocaleString('en-KE')} in sales to recover remaining capital.`;
-    recoveryExplanation = `Estimate uses your ${referenceWindowLabel.toLowerCase()} net margin (${referenceNetMarginPct}%).`;
+    recoveryStatusMessage = `Estimated KSh ${salesNeededToRecover.toLocaleString('en-KE')} in sales needed to recover KSh ${amountStillToRecover.toLocaleString('en-KE')}.`;
+    recoveryExplanation = `Estimate only, based on your ${referenceWindowLabel.toLowerCase()} net margin (${referenceNetMarginPct}%). Unpaid customer bills and unsold stock are not counted in money in hand yet.`;
 
     // Positive monthly net profit pace (last up to 3 months)
     const recentMonths = monthlyPoints.slice(-3);
@@ -842,10 +895,16 @@ export function computeBusinessPerformanceReport(params: {
 
   const investmentRecovery: InvestmentRecoverySummary = {
     totalInvestedCapital,
+    moneyIHave,
     cumulativeNetProfit,
     recoveredAmount,
     amountStillToRecover,
+    cashAboveCapital,
+    isCapitalRecovered,
     recoveryPct,
+    customersStillOwe,
+    stockOnShelvesCost,
+    youStillOweSuppliers,
     referenceWindowLabel,
     referenceNetMarginPct,
     salesNeededToRecover,
@@ -860,34 +919,6 @@ export function computeBusinessPerformanceReport(params: {
   // --------------------------------------------------------------------------
   // 6. SAFE TO REINVEST & SUGGESTED RESTOCK LIST
   // --------------------------------------------------------------------------
-  const ownerCapitalIn = totalInvestedCapital;
-  const customerPaymentsReceived = params.salePayments
-    .filter((sp) => activeSaleIds.has(sp.saleId))
-    .reduce((acc, sp) => acc + sp.amount, 0);
-  const otherIncomeReceived = activeExpenses
-    .filter((e) => e.entryKind === 'other_income')
-    .reduce((acc, e) => acc + e.amount, 0);
-  const supplierPaymentsMade = params.supplierPayments.reduce((acc, sp) => acc + sp.amount, 0);
-  const operatingExpensesPaid = activeExpenses
-    .filter((e) => e.entryKind === 'operating_expense')
-    .reduce((acc, e) => acc + e.amount, 0);
-  const customerRefundsOut = params.customerReturns.reduce(
-    (acc, r) => acc + r.cashRefundOut,
-    0
-  );
-  const otherExpensesPaid = activeExpenses
-    .filter((e) => e.entryKind === 'other_expense')
-    .reduce((acc, e) => acc + e.amount, 0);
-
-  const totalCashIn = ownerCapitalIn + customerPaymentsReceived + otherIncomeReceived;
-  const totalCashOut =
-    supplierPaymentsMade + operatingExpensesPaid + customerRefundsOut + otherExpensesPaid;
-  const cashOnHand = totalCashIn - totalCashOut;
-
-  const unpaidSupplierBalances = params.purchases.reduce((acc, pur) => {
-    const summary = getPurchasePaymentSummary(pur, params.supplierPayments);
-    return acc + summary.outstandingBalance;
-  }, 0);
 
   const expenseMonthsSet = new Set(
     activeExpenses
