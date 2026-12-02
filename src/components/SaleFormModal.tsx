@@ -21,7 +21,15 @@ import {
   getNairobiDateTimeLocal,
   toNairobiIsoFromLocal,
 } from '../utils/format';
-import { formatKsh, parseWholeInt, parseWholeKsh } from '../utils/money';
+import { formatKsh, computeSuggestedPrice, parseWholeInt, parseWholeKsh } from '../utils/money';
+
+function formatBatchCostList(costs: number[]): string {
+  const formatted = costs.map((c) => Math.round(c).toLocaleString('en-KE'));
+  if (formatted.length === 0) return '';
+  if (formatted.length === 1) return `KSh ${formatted[0]}`;
+  if (formatted.length === 2) return `KSh ${formatted[0]} and ${formatted[1]}`;
+  return `KSh ${formatted.slice(0, -1).join(', ')} and ${formatted[formatted.length - 1]}`;
+}
 
 interface SaleFormModalProps {
   open: boolean;
@@ -56,6 +64,7 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
   const [discount, setDiscount] = useState('0');
   const [amountPaidNow, setAmountPaidNow] = useState('0');
   const [paidEditedManually, setPaidEditedManually] = useState(false);
+  const [totalAtLastPaidEdit, setTotalAtLastPaidEdit] = useState<number | null>(null);
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [editReason, setEditReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -107,6 +116,7 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
       setDiscount(String(saleToEdit.discount));
       setAmountPaidNow(String(saleToEdit.amountPaid));
       setPaidEditedManually(true);
+      setTotalAtLastPaidEdit(saleToEdit.revenue);
       setEditReason('');
       setLines(
         saleToEdit.items.map((item) => ({
@@ -122,6 +132,7 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
       setPaymentMethod('Cash');
       setDiscount('0');
       setPaidEditedManually(false);
+      setTotalAtLastPaidEdit(null);
       setEditReason('');
 
       const firstInStock =
@@ -180,6 +191,24 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
 
   const discountInt = parseWholeKsh(discount);
   const netRevenuePreview = Math.max(0, rawSubtotal - discountInt);
+  const paidInt = parseWholeKsh(amountPaidNow);
+  const isOverpaid = paidInt > netRevenuePreview;
+  const remainingBalanceAfterPaid = Math.max(0, netRevenuePreview - paidInt);
+  const showTotalChangedNotice =
+    paidEditedManually &&
+    totalAtLastPaidEdit !== null &&
+    netRevenuePreview !== totalAtLastPaidEdit &&
+    !isOverpaid &&
+    paidInt < netRevenuePreview;
+
+  const allocatedBeforeByIndex = useMemo(() => {
+    const running = new Map<string, number>();
+    return lines.map((l) => {
+      const before = running.get(l.productId) ?? 0;
+      running.set(l.productId, before + parseWholeInt(l.quantity, 0));
+      return before;
+    });
+  }, [lines]);
 
   // Auto-sync amountPaidNow to full revenue until user edits it manually
   useEffect(() => {
@@ -195,12 +224,12 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
         fifoPreview.plan.subtotal,
         discountInt,
         fifoPreview.plan.cogs,
-        parseWholeKsh(amountPaidNow)
+        paidInt
       );
     } catch {
       return null;
     }
-  }, [fifoPreview, discountInt, amountPaidNow]);
+  }, [fifoPreview, discountInt, paidInt]);
 
   if (!open) return null;
 
@@ -240,6 +269,26 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
           : l
       )
     );
+  };
+
+  const splitLineByBatch = (
+    lineKey: string,
+    batchesConsumed: NonNullable<typeof fifoPreview.plan>['items'][number]['batchesConsumed'],
+    targetMarkupPct: number
+  ) => {
+    setLines((prev) => {
+      const index = prev.findIndex((l) => l.key === lineKey);
+      if (index === -1 || batchesConsumed.length <= 1) return prev;
+      const replacement: DraftLine[] = batchesConsumed.map((batch) => ({
+        key: crypto.randomUUID(),
+        productId: prev[index].productId,
+        quantity: String(batch.quantity),
+        sellingPricePerUnit: String(
+          computeSuggestedPrice(batch.landedCostPerUnit, targetMarkupPct)
+        ),
+      }));
+      return [...prev.slice(0, index), ...replacement, ...prev.slice(index + 1)];
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -424,7 +473,11 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
 
               <div className="space-y-3">
                 {lines.map((line, idx) => {
-                  const available = stockMap.get(line.productId) ?? 0;
+                  const totalAvailable = stockMap.get(line.productId) ?? 0;
+                  const available = Math.max(
+                    0,
+                    totalAvailable - (allocatedBeforeByIndex[idx] ?? 0)
+                  );
                   const qtyInt = parseWholeInt(line.quantity, 0);
                   const priceInt = parseWholeKsh(line.sellingPricePerUnit);
                   const lineTotal = qtyInt * priceInt;
@@ -548,6 +601,30 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
                         </div>
                       </div>
 
+                      {fifoItem && fifoItem.batchesConsumed.length > 1 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50 dark:bg-sky-950/35 px-3 py-2 text-[11px] font-medium text-sky-900 dark:text-sky-200">
+                          <span className="min-w-0 flex-1">
+                            This uses stock from {fifoItem.batchesConsumed.length} batches costing{' '}
+                            {formatBatchCostList(
+                              fifoItem.batchesConsumed.map((b) => b.landedCostPerUnit)
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              splitLineByBatch(
+                                line.key,
+                                fifoItem.batchesConsumed,
+                                prod?.targetMarkupPct ?? 100
+                              )
+                            }
+                            className="shrink-0 rounded-md bg-white dark:bg-[#111E36] border border-sky-300 dark:border-sky-700 px-2.5 py-1 text-[11px] font-semibold text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition"
+                          >
+                            Split by batch
+                          </button>
+                        </div>
+                      )}
+
                       {priceWarning && (
                         <div
                           role="alert"
@@ -643,6 +720,7 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
                       type="button"
                       onClick={() => {
                         setPaidEditedManually(true);
+                        setTotalAtLastPaidEdit(netRevenuePreview);
                         setAmountPaidNow(String(netRevenuePreview));
                       }}
                       className="text-emerald-700 dark:text-emerald-400 hover:underline"
@@ -653,6 +731,7 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
                       type="button"
                       onClick={() => {
                         setPaidEditedManually(true);
+                        setTotalAtLastPaidEdit(netRevenuePreview);
                         setAmountPaidNow('0');
                       }}
                       className="text-slate-500 dark:text-slate-400 hover:underline"
@@ -669,10 +748,60 @@ export const SaleFormModal: React.FC<SaleFormModalProps> = ({
                   value={amountPaidNow}
                   onChange={(e) => {
                     setPaidEditedManually(true);
+                    setTotalAtLastPaidEdit(netRevenuePreview);
                     setAmountPaidNow(e.target.value.replace(/[^0-9]/g, ''));
                   }}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                  aria-invalid={isOverpaid}
+                  className={`w-full min-h-[44px] rounded-xl border bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:outline-none ${
+                    isOverpaid
+                      ? 'border-red-400 dark:border-red-700 focus:border-red-500'
+                      : 'border-slate-200 dark:border-slate-700 focus:border-emerald-600'
+                  }`}
                 />
+
+                {isOverpaid && (
+                  <div
+                    role="alert"
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 dark:border-red-800/80 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-[11px] font-medium text-red-700 dark:text-red-300"
+                  >
+                    <span className="min-w-0 flex-1">
+                      Amount paid ({formatKsh(paidInt)}) is higher than the sale total (
+                      {formatKsh(netRevenuePreview)}).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaidEditedManually(true);
+                        setTotalAtLastPaidEdit(netRevenuePreview);
+                        setAmountPaidNow(String(netRevenuePreview));
+                      }}
+                      className="shrink-0 rounded-md bg-white/90 dark:bg-[#111E36] border border-red-300 dark:border-red-700 px-2 py-1 text-[11px] font-semibold text-red-700 dark:text-red-200 hover:opacity-90"
+                    >
+                      Set paid to full total
+                    </button>
+                  </div>
+                )}
+
+                {showTotalChangedNotice && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                    <span className="min-w-0 flex-1">
+                      Sale total changed to {formatKsh(netRevenuePreview)}. Amount paid is{' '}
+                      {formatKsh(paidInt)}, so the balance is{' '}
+                      {formatKsh(remainingBalanceAfterPaid)}.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaidEditedManually(true);
+                        setTotalAtLastPaidEdit(netRevenuePreview);
+                        setAmountPaidNow(String(netRevenuePreview));
+                      }}
+                      className="shrink-0 rounded-md bg-white/90 dark:bg-[#111E36] border border-amber-300 dark:border-amber-700 px-2 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:opacity-90"
+                    >
+                      Set paid to full total
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
