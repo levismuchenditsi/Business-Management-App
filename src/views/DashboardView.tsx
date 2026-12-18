@@ -5,6 +5,7 @@ import {
   Banknote,
   Calculator,
   Calendar,
+  ClipboardList,
   LineChart,
   PackagePlus,
   Settings,
@@ -99,6 +100,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         expenses,
         stockAdjustments,
         supplierPayments,
+        purchases,
+        todayOverride: today,
       }),
     [
       resolvedRange,
@@ -110,6 +113,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       expenses,
       stockAdjustments,
       supplierPayments,
+      purchases,
+      today,
     ]
   );
 
@@ -229,9 +234,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Calendar className="h-4 w-4 text-emerald-400" />
               <span>Weekly Summary</span>
             </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('orders')}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-white/15 whitespace-nowrap shrink-0"
+            >
+              <ClipboardList className="h-4 w-4 text-emerald-400" />
+              <span>Orders</span>
+            </button>
           </div>
         </div>
       </section>
+
+      {metrics.overdueOrdersCount > 0 && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/35 px-4 py-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 mt-0.5 shrink-0" />
+            <div>
+              <div className="font-bold text-amber-950 dark:text-amber-200">
+                {metrics.overdueOrdersCount} purchase order
+                {metrics.overdueOrdersCount === 1 ? '' : 's'} overdue by 7+ days
+              </div>
+              <div className="text-amber-900 dark:text-amber-300">
+                Expected arrival passed more than 7 days ago. Open Orders to mark arrived or follow
+                up.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('orders')}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0B1528] dark:bg-amber-600 px-3.5 text-xs font-semibold text-white whitespace-nowrap"
+          >
+            <span>Open Orders</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Prominent Weekly Summary & Performance Monitor Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -491,7 +533,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111E36] p-4">
                 <div className="text-xs text-slate-500 dark:text-slate-400">Money Received</div>
                 <div className="mt-1 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
@@ -536,6 +578,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   Suppliers paid {formatKsh(metrics.supplierPaymentsOut)} · Expenses{' '}
                   {formatKsh(metrics.cashExpensesOut)}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111E36] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Cash Tied Up in Transit
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('orders')}
+                    className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                  >
+                    Orders ({metrics.inTransitOrdersCount})
+                  </button>
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-xl font-bold text-sky-700 dark:text-sky-400">
+                  {formatKsh(metrics.cashTiedUpInTransit)}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Paid on unarrived orders (not stock value or expense)
                 </div>
               </div>
             </div>

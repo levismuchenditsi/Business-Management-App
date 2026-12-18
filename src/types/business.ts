@@ -10,12 +10,17 @@ export type AdjustmentDirection = 'out' | 'in';
 
 export type ThemeMode = 'light' | 'dark';
 
+export type PurchaseSourceType = 'local' | 'import_sea' | 'import_air';
+
+export type PurchaseOrderStatus = 'ordered' | 'shipped' | 'arrived' | 'received' | 'cancelled';
+
 export type NavTab =
   | 'dashboard'
-  | 'performance'
   | 'weekly_summary'
+  | 'performance'
   | 'products'
   | 'inventory'
+  | 'orders'
   | 'pricing'
   | 'sales'
   | 'expenses'
@@ -36,6 +41,7 @@ export interface Product {
   minStockAlert: number; // integer units
   targetMarkupPct: number; // integer percentage, default 100
   sellingPrice?: number; // integer KSh, product-level selling price (never stored on batches)
+  defaultSourceType?: PurchaseSourceType; // editable anytime; never alters historical batches/sales/costs
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -55,13 +61,15 @@ export interface PriceChangeReminder {
   targetMarkupPct: number;
   saleId: string;
   saleRef: string;
+  isDemo?: boolean;
+  createdAt?: string;
 }
 
 export interface StockPurchaseLine {
   productId: string;
   productName: string;
   sku: string;
-  quantity: number; // integer units
+  quantity: number; // integer units ordered
   unitPurchaseCost: number; // integer KSh
   linePurchaseCost: number; // integer KSh = quantity * unitPurchaseCost
   allocatedShippingTotal: number; // integer KSh
@@ -72,9 +80,29 @@ export interface StockPurchaseLine {
   lineLandedCostTotal: number; // integer KSh
 }
 
+export interface ReceivedOrderLineSummary {
+  productId: string;
+  productName: string;
+  sku: string;
+  orderedQty: number;
+  receivedQty: number;
+  shortfallQty: number;
+}
+
 export interface StockPurchase {
   id: string;
-  purchaseDate: string; // YYYY-MM-DD (Africa/Nairobi)
+  purchaseDate: string; // YYYY-MM-DD (Africa/Nairobi) — order date (or purchase date for local immediate)
+  sourceType?: PurchaseSourceType; // defaults to 'local' for legacy purchases
+  orderStatus?: PurchaseOrderStatus; // defaults to 'arrived' for legacy purchases
+  orderDate?: string; // YYYY-MM-DD
+  expectedArrivalDate?: string; // YYYY-MM-DD
+  shippedDate?: string; // YYYY-MM-DD
+  arrivalDate?: string; // YYYY-MM-DD (date FIFO batches were created)
+  arrivedAt?: string; // Africa/Nairobi ISO timestamp when marked arrived
+  cancelledDate?: string; // YYYY-MM-DD
+  cancelReason?: string;
+  receivedItems?: ReceivedOrderLineSummary[];
+  shortfallAdjustmentIds?: string[];
   supplierName: string;
   supplierReference: string;
   paymentStatus: PaymentStatus;
@@ -304,6 +332,8 @@ export interface StockAdjustment {
   isLoss: boolean; // true for Damaged & Lost (shown separately from COGS)
   batchesAffected: SaleBatchConsumption[]; // batches consumed on 'out' or batch created on 'in'
   stockCountId?: string;
+  purchaseId?: string;
+  isOrderShortfall?: boolean;
   isDemo?: boolean;
   createdAt: string;
 }
@@ -377,6 +407,16 @@ export interface OwnerCapitalEntry {
   createdAt: string;
 }
 
+export interface OwnerWithdrawalEntry {
+  id: string;
+  entryRef: string; // e.g. WDR-0001
+  amount: number; // integer KSh
+  entryDate: string; // YYYY-MM-DD (Africa/Nairobi)
+  note: string;
+  isDemo?: boolean;
+  createdAt: string;
+}
+
 export type LedgerTransactionType =
   | 'purchase'
   | 'sale'
@@ -387,7 +427,8 @@ export type LedgerTransactionType =
   | 'other_expense'
   | 'customer_return'
   | 'stock_adjustment'
-  | 'owner_capital';
+  | 'owner_capital'
+  | 'owner_withdrawal';
 
 export interface LedgerEntry {
   id: string;
@@ -463,11 +504,15 @@ export interface AppSettings {
   mondayBannerDismissedForWeek?: string; // YYYY-MM-DD Monday date for which banner was dismissed
   weeklyNotificationEnabled?: boolean; // optional browser notification on Mondays when supported
   weeklyNotificationLastSentWeek?: string; // YYYY-MM-DD Monday date
+  importSeaLeadDays?: number; // integer days from order date to expected arrival (default 45)
+  importAirLeadDays?: number; // integer days from order date to expected arrival (default 14)
+  importSafetyBufferDays?: number; // integer days safety buffer for import reorders (default 14)
+  localSafetyBufferDays?: number; // integer days safety buffer for local reorders (default 3)
 }
 
 export interface BackupPayload {
   app: 'My Business Manager';
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6;
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   exportedAt: string;
   currency: 'KSh';
   timezone: 'Africa/Nairobi';
@@ -486,6 +531,8 @@ export interface BackupPayload {
     expenseReversals?: ExpenseReversal[];
     supplierPayments?: SupplierPayment[];
     ownerCapital?: OwnerCapitalEntry[];
+    ownerWithdrawals?: OwnerWithdrawalEntry[];
+    priceChangeReminders?: PriceChangeReminder[];
     settings: AppSettings[];
   };
 }

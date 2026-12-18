@@ -35,6 +35,7 @@ import type {
   InventoryBatch,
   NavTab,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   Product,
   Sale,
   SalePayment,
@@ -67,6 +68,7 @@ interface WeeklySummaryViewProps {
   stockAdjustments: StockAdjustment[];
   supplierPayments: SupplierPayment[];
   ownerCapital: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
   demoRecordsCount: number;
   onNavigate: (tab: NavTab) => void;
   onAddStockPurchase: (productId?: string) => void;
@@ -84,6 +86,7 @@ export const WeeklySummaryView: React.FC<WeeklySummaryViewProps> = ({
   stockAdjustments,
   supplierPayments,
   ownerCapital,
+  ownerWithdrawals = [],
   demoRecordsCount,
   onNavigate,
   onAddStockPurchase,
@@ -121,6 +124,7 @@ export const WeeklySummaryView: React.FC<WeeklySummaryViewProps> = ({
         stockAdjustments,
         supplierPayments,
         ownerCapital,
+        ownerWithdrawals,
         settings,
         todayOverride: today,
       }),
@@ -136,6 +140,7 @@ export const WeeklySummaryView: React.FC<WeeklySummaryViewProps> = ({
       stockAdjustments,
       supplierPayments,
       ownerCapital,
+      ownerWithdrawals,
       settings,
       today,
     ]

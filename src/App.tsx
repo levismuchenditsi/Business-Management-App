@@ -6,6 +6,7 @@ import {
   Boxes,
   Calculator,
   Calendar,
+  ClipboardList,
   Download,
   LayoutDashboard,
   LineChart,
@@ -22,13 +23,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  acceptPriceChangeFromReminder,
   db,
   DEFAULT_SETTINGS,
+  dismissPriceChangeReminder,
   ensureDefaultExpenseCategories,
   ensureDefaultSettings,
   exportBackupPayload,
+  keepCurrentPriceFromReminder,
   updateAppSettings,
-  updateProductSellingPrice,
 } from './db/database';
 import type {
   EntryKind,
@@ -65,6 +68,7 @@ import { LedgerView } from './views/LedgerView';
 import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
 import { WeeklySummaryView } from './views/WeeklySummaryView';
+import { OrdersView } from './views/OrdersView';
 import { formatNairobiDate, getNairobiTodayDate } from './utils/format';
 import { addDaysYmd, filterBusinessDataForDemoMode } from './utils/performance';
 import { computeBackupReminderStatus } from './utils/security';
@@ -82,6 +86,7 @@ const BOTTOM_NAV_ITEMS: Array<{
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'performance', label: 'Performance', icon: LineChart },
   { id: 'products', label: 'Products', icon: Package },
+  { id: 'orders', label: 'Orders', icon: ClipboardList },
   { id: 'inventory', label: 'Inventory', icon: Boxes },
   { id: 'sales', label: 'Sales', icon: ShoppingBag },
   { id: 'expenses', label: 'Expenses', icon: ReceiptText },
@@ -99,6 +104,7 @@ const SIDEBAR_NAV_ITEMS: Array<{
   { id: 'weekly_summary', label: 'Weekly Summary', icon: Calendar },
   { id: 'performance', label: 'Performance', icon: LineChart },
   { id: 'products', label: 'Products', icon: Package },
+  { id: 'orders', label: 'Orders', icon: ClipboardList },
   { id: 'inventory', label: 'Inventory', icon: Boxes },
   { id: 'pricing', label: 'Pricing Calculator', icon: Calculator },
   { id: 'sales', label: 'Sales', icon: ShoppingBag },
@@ -146,6 +152,8 @@ export default function App() {
   const expenseReversals = useLiveQuery(() => db.expenseReversals.toArray(), [], []);
   const supplierPayments = useLiveQuery(() => db.supplierPayments.toArray(), [], []);
   const ownerCapital = useLiveQuery(() => db.ownerCapital.toArray(), [], []);
+  const ownerWithdrawals = useLiveQuery(() => db.ownerWithdrawals.toArray(), [], []);
+  const priceChangeReminders = useLiveQuery(() => db.priceChangeReminders.toArray(), [], []);
   const settingsRecord = useLiveQuery(() => db.settings.get('default'), [], undefined);
   const isSettingsLoaded = settingsRecord !== undefined;
   const settings = useMemo(
@@ -157,7 +165,6 @@ export default function App() {
   const initialLockCheckedRef = useRef(false);
   const lastActivityRef = useRef<number>(Date.now());
   const [backupReminderDismissed, setBackupReminderDismissed] = useState(false);
-  const [priceChangeReminders, setPriceChangeReminders] = useState<PriceChangeReminder[]>([]);
   const [priceUpdateNotice, setPriceUpdateNotice] = useState<string | null>(null);
 
   const demoRecordsCount =
@@ -173,7 +180,9 @@ export default function App() {
     expenses.filter((r) => r.isDemo).length +
     expenseReversals.filter((r) => r.isDemo).length +
     supplierPayments.filter((r) => r.isDemo).length +
-    ownerCapital.filter((r) => r.isDemo).length;
+    ownerCapital.filter((r) => r.isDemo).length +
+    ownerWithdrawals.filter((r) => r.isDemo).length +
+    priceChangeReminders.filter((r) => r.isDemo).length;
 
   const activeData = useMemo(
     () =>
@@ -192,6 +201,7 @@ export default function App() {
           expenseReversals,
           supplierPayments,
           ownerCapital,
+          ownerWithdrawals,
         },
         Boolean(settings.excludeDemoData)
       ),
@@ -209,6 +219,7 @@ export default function App() {
       expenseReversals,
       supplierPayments,
       ownerCapital,
+      ownerWithdrawals,
       settings.excludeDemoData,
     ]
   );
@@ -354,35 +365,31 @@ export default function App() {
   };
 
   const visiblePriceChangeReminders = useMemo(() => {
-    const activeIds = new Set(activeData.products.map((p) => p.id));
-    return priceChangeReminders.filter((r) => activeIds.has(r.productId));
-  }, [priceChangeReminders, activeData.products]);
+    const activeProductIds = new Set(activeData.products.map((p) => p.id));
+    const activeSaleIds = new Set(
+      activeData.sales.filter((s) => s.status === 'active').map((s) => s.id)
+    );
+    return priceChangeReminders
+      .filter((r) => activeProductIds.has(r.productId) && activeSaleIds.has(r.saleId))
+      .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+  }, [priceChangeReminders, activeData.products, activeData.sales]);
 
   const handleUpdatePriceFromReminder = async (reminder: PriceChangeReminder) => {
-    await updateProductSellingPrice(reminder.productId, reminder.suggestedPrice);
-    setPriceChangeReminders((prev) => prev.filter((r) => r.id !== reminder.id));
+    await acceptPriceChangeFromReminder(reminder);
     setPriceUpdateNotice(
       `Updated selling price for ${reminder.productName} to ${formatKsh(reminder.suggestedPrice)}.`
     );
   };
 
   const handleKeepCurrentPriceFromReminder = async (reminder: PriceChangeReminder) => {
-    const prod = products.find((p) => p.id === reminder.productId);
-    if (
-      prod &&
-      (typeof prod.sellingPrice !== 'number' || prod.sellingPrice <= 0) &&
-      reminder.currentSellingPrice > 0
-    ) {
-      await updateProductSellingPrice(reminder.productId, reminder.currentSellingPrice);
-    }
-    setPriceChangeReminders((prev) => prev.filter((r) => r.id !== reminder.id));
+    await keepCurrentPriceFromReminder(reminder);
     setPriceUpdateNotice(
       `Kept selling price for ${reminder.productName} at ${formatKsh(reminder.currentSellingPrice)}.`
     );
   };
 
-  const handleDismissPriceReminder = (reminderId: string) => {
-    setPriceChangeReminders((prev) => prev.filter((r) => r.id !== reminderId));
+  const handleDismissPriceReminder = async (reminderId: string) => {
+    await dismissPriceChangeReminder(reminderId);
   };
 
   const openNewProduct = () => {
@@ -643,7 +650,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDismissPriceReminder(reminder.id)}
+                      onClick={() => void handleDismissPriceReminder(reminder.id)}
                       aria-label="Dismiss price-change reminder"
                       className="flex h-9 w-9 items-center justify-center rounded-lg text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40"
                     >
@@ -777,6 +784,7 @@ export default function App() {
               stockAdjustments={activeData.stockAdjustments}
               supplierPayments={activeData.supplierPayments}
               ownerCapital={activeData.ownerCapital}
+              ownerWithdrawals={activeData.ownerWithdrawals ?? []}
               demoRecordsCount={demoRecordsCount}
               onNavigate={setActiveTab}
               onAddStockPurchase={openStockPurchase}
@@ -797,6 +805,7 @@ export default function App() {
               stockAdjustments={activeData.stockAdjustments}
               supplierPayments={activeData.supplierPayments}
               ownerCapital={activeData.ownerCapital}
+              ownerWithdrawals={activeData.ownerWithdrawals ?? []}
               demoRecordsCount={demoRecordsCount}
               onNavigate={setActiveTab}
               onAddStockPurchase={openStockPurchase}
@@ -811,6 +820,16 @@ export default function App() {
               onEditProduct={openEditProduct}
               onRestockProduct={openStockPurchase}
               onCalculateProduct={openPricingForProduct}
+            />
+          )}
+
+          {activeTab === 'orders' && (
+            <OrdersView
+              purchases={activeData.purchases}
+              supplierPayments={activeData.supplierPayments}
+              stockAdjustments={activeData.stockAdjustments}
+              onAddStockPurchase={() => openStockPurchase()}
+              onPaySupplier={(purchase) => setPurchaseForPayment(purchase)}
             />
           )}
 
@@ -830,6 +849,7 @@ export default function App() {
               onOpenPhysicalCount={openPhysicalCount}
               onOpenCustomerReturn={() => openCustomerReturn()}
               onPaySupplier={(purchase) => setPurchaseForPayment(purchase)}
+              onOpenOrders={() => setActiveTab('orders')}
             />
           )}
 
@@ -885,6 +905,7 @@ export default function App() {
               expenseCategories={expenseCategories}
               supplierPayments={activeData.supplierPayments}
               ownerCapital={activeData.ownerCapital}
+              ownerWithdrawals={activeData.ownerWithdrawals ?? []}
             />
           )}
 
@@ -917,6 +938,7 @@ export default function App() {
               expensesCount={expenses.length}
               supplierPaymentsCount={supplierPayments.length}
               ownerCapitalEntries={ownerCapital}
+              ownerWithdrawalsCount={ownerWithdrawals.length}
               demoRecordsCount={demoRecordsCount}
               onLockNow={() => setIsLocked(true)}
             />
@@ -939,7 +961,7 @@ export default function App() {
         aria-label="Primary bottom navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1528]/95 backdrop-blur-md pb-safe lg:hidden"
       >
-        <div className="flex items-stretch overflow-x-auto no-scrollbar md:grid md:grid-cols-9 h-16">
+        <div className="flex items-stretch overflow-x-auto no-scrollbar md:grid md:grid-cols-10 h-16">
           {BOTTOM_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -975,6 +997,7 @@ export default function App() {
         onOpenPhysicalCount={openPhysicalCount}
         onOpenCalculator={() => setActiveTab('pricing')}
         onOpenLedger={() => setActiveTab('ledger')}
+        onOpenOrders={() => setActiveTab('orders')}
       />
 
       <ProductFormModal
@@ -988,6 +1011,8 @@ export default function App() {
       <StockPurchaseModal
         open={purchaseModalOpen}
         products={activeData.products}
+        purchases={activeData.purchases}
+        settings={settings}
         preselectedProductId={preselectedProductId}
         onClose={() => setPurchaseModalOpen(false)}
         onOpenAddProduct={openNewProduct}
@@ -1002,13 +1027,6 @@ export default function App() {
         onSaved={(_savedSale, reminders) => {
           if (reminders.length > 0) {
             setPriceUpdateNotice(null);
-            setPriceChangeReminders((prev) => {
-              const byProduct = new Map(prev.map((r) => [r.productId, r]));
-              for (const rem of reminders) {
-                byProduct.set(rem.productId, rem);
-              }
-              return Array.from(byProduct.values());
-            });
           }
           setActiveTab('sales');
         }}

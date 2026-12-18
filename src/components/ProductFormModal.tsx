@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ImagePlus, Trash2, X } from 'lucide-react';
-import type { InventoryBatch, Product } from '../types/business';
+import type { InventoryBatch, Product, PurchaseSourceType } from '../types/business';
 import { saveProduct } from '../db/database';
 import { sortBatchesFifo } from '../utils/fifo';
 import { compressImageToDataUrl } from '../utils/format';
@@ -38,6 +38,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [minStockAlert, setMinStockAlert] = useState('5');
   const [targetMarkupPct, setTargetMarkupPct] = useState(String(defaultMarkupPct));
   const [sellingPrice, setSellingPrice] = useState('');
+  const [defaultSourceType, setDefaultSourceType] = useState<PurchaseSourceType>('local');
   const [isCustomMarkup, setIsCustomMarkup] = useState(false);
   const [skuManuallyEdited, setSkuManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -60,6 +61,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           ? String(productToEdit.sellingPrice)
           : ''
       );
+      setDefaultSourceType(productToEdit.defaultSourceType ?? 'local');
       setIsCustomMarkup(
         !MARKUP_PRESETS.includes(
           productToEdit.targetMarkupPct as (typeof MARKUP_PRESETS)[number]
@@ -76,6 +78,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setMinStockAlert('5');
       setTargetMarkupPct(String(defaultMarkupPct));
       setSellingPrice('');
+      setDefaultSourceType('local');
       setIsCustomMarkup(
         !MARKUP_PRESETS.includes(defaultMarkupPct as (typeof MARKUP_PRESETS)[number])
       );
@@ -158,6 +161,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         minStockAlert: parseWholeInt(minStockAlert, 0),
         targetMarkupPct: parseWholeInt(targetMarkupPct, 0),
         sellingPrice: parsedSellingPrice,
+        defaultSourceType,
       });
       onSaved?.(saved);
       onClose();
@@ -295,6 +299,37 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Default Purchase Source
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'local', label: 'Local (KSh)' },
+                  { id: 'import_sea', label: 'Import — Sea' },
+                  { id: 'import_air', label: 'Import — Air' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDefaultSourceType(opt.id)}
+                  className={`min-h-[42px] rounded-xl border px-2 text-xs font-semibold transition whitespace-nowrap ${
+                    defaultSourceType === opt.id
+                      ? 'border-[#0B1528] bg-[#0B1528] text-white dark:border-emerald-500 dark:bg-emerald-600'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Defaults new purchases for this product. Changing it never affects past batches, sales, or costs.
+            </p>
           </div>
 
           <div>

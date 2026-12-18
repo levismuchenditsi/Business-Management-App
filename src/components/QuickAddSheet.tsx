@@ -3,6 +3,7 @@ import {
   BookOpen,
   Calculator,
   ClipboardCheck,
+  ClipboardList,
   PackagePlus,
   ReceiptText,
   RotateCcw,
@@ -24,6 +25,7 @@ interface QuickAddSheetProps {
   onOpenPhysicalCount: () => void;
   onOpenCalculator: () => void;
   onOpenLedger: () => void;
+  onOpenOrders?: () => void;
 }
 
 export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
@@ -38,6 +40,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   onOpenPhysicalCount,
   onOpenCalculator,
   onOpenLedger,
+  onOpenOrders,
 }) => {
   if (!open) return null;
 
@@ -198,23 +201,42 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => {
                 onClose();
                 onOpenCalculator();
               }}
-              className="flex min-h-[52px] items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1528]/60 px-3.5 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              className="flex min-h-[52px] items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1528]/60 px-3 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
             >
               <Calculator className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                  Calculator
+                  Pricing
                 </div>
-                <div className="text-[11px] text-slate-400">Pricing</div>
+                <div className="text-[10px] text-slate-400 truncate">Calculator</div>
               </div>
             </button>
+
+            {onOpenOrders && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenOrders();
+                }}
+                className="flex min-h-[52px] items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1528]/60 px-3 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              >
+                <ClipboardList className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-400" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                    Orders
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">In transit</div>
+                </div>
+              </button>
+            )}
 
             <button
               type="button"
@@ -222,14 +244,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                 onClose();
                 onOpenLedger();
               }}
-              className="flex min-h-[52px] items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1528]/60 px-3.5 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              className="flex min-h-[52px] items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1528]/60 px-3 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
             >
               <BookOpen className="h-4 w-4 shrink-0 text-[#0B1528] dark:text-emerald-400" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
                   Ledger
                 </div>
-                <div className="text-[11px] text-slate-400">All transactions</div>
+                <div className="text-[10px] text-slate-400 truncate">Audit log</div>
               </div>
             </button>
           </div>

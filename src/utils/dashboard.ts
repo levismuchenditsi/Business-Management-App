@@ -7,8 +7,10 @@ import type {
   Sale,
   SalePayment,
   StockAdjustment,
+  StockPurchase,
   SupplierPayment,
 } from '../types/business';
+import { computeCashTiedUpInTransit, isPurchaseOverdue } from './accounting';
 import { getNairobiTodayDate } from './format';
 import { computeSuggestedPrice } from './money';
 import { getReturnableStateForSale, getSaleNetMetrics } from './reconciliation';
@@ -160,6 +162,9 @@ export interface DashboardMetrics {
   cashExpensesOut: number;
   netCashFlow: number;
   outstandingCustomerBalances: number;
+  cashTiedUpInTransit: number;
+  inTransitOrdersCount: number;
+  overdueOrdersCount: number;
   // Current Inventory Snapshot
   inventoryValueAtCost: number;
   inventoryValueAtSellingPrice: number;
@@ -201,6 +206,8 @@ export function computeDashboardMetrics(params: {
   expenses: ExpenseEntry[];
   stockAdjustments: StockAdjustment[];
   supplierPayments: SupplierPayment[];
+  purchases?: StockPurchase[];
+  todayOverride?: string;
 }): DashboardMetrics {
   const { startDate, endDate } = params.range;
   const productMap = new Map(params.products.map((p) => [p.id, p]));
@@ -367,6 +374,14 @@ export function computeDashboardMetrics(params: {
 
   const cashExpensesOut = operatingExpenses + otherExpenses;
   const netCashFlow = moneyReceived + otherIncome - cashExpensesOut - supplierPaymentsOut;
+
+  const { cashTiedUpInTransit, inTransitOrdersCount } = computeCashTiedUpInTransit(
+    params.purchases ?? [],
+    params.supplierPayments
+  );
+  const overdueOrdersCount = (params.purchases ?? []).filter(
+    (pur) => isPurchaseOverdue(pur, params.todayOverride).isOverdue
+  ).length;
 
   // 5. Time Series Bucketing (daily if short range, monthly if multi-month or All time)
   const useMonthlyGranularity = (() => {
@@ -539,6 +554,9 @@ export function computeDashboardMetrics(params: {
     cashExpensesOut,
     netCashFlow,
     outstandingCustomerBalances,
+    cashTiedUpInTransit,
+    inTransitOrdersCount,
+    overdueOrdersCount,
     inventoryValueAtCost,
     inventoryValueAtSellingPrice,
     totalUnitsInStock,

@@ -5,8 +5,11 @@ import type {
   ExpenseReversal,
   LedgerEntry,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   PaymentStatus,
   ProfitSummary,
+  PurchaseOrderStatus,
+  PurchaseSourceType,
   Sale,
   SalePayment,
   SaleReversal,
@@ -14,6 +17,7 @@ import type {
   StockPurchase,
   SupplierPayment,
 } from '../types/business';
+import { getNairobiTodayDate } from './format';
 import { formatKsh } from './money';
 import { getSaleNetMetrics } from './reconciliation';
 
@@ -48,6 +52,117 @@ export const DEFAULT_OTHER_EXPENSE_CATEGORY_NAMES = [
   'Other non-operating',
 ] as const;
 
+export function getPurchaseSourceType(purchase: StockPurchase): PurchaseSourceType {
+  if (
+    purchase.sourceType === 'local' ||
+    purchase.sourceType === 'import_sea' ||
+    purchase.sourceType === 'import_air'
+  ) {
+    return purchase.sourceType;
+  }
+  return 'local';
+}
+
+export function getPurchaseSourceLabel(sourceType: PurchaseSourceType): string {
+  switch (sourceType) {
+    case 'import_sea':
+      return 'Import — Sea';
+    case 'import_air':
+      return 'Import — Air';
+    case 'local':
+    default:
+      return 'Local (KSh)';
+  }
+}
+
+export function getPurchaseOrderStatus(purchase: StockPurchase): PurchaseOrderStatus {
+  if (
+    purchase.orderStatus === 'ordered' ||
+    purchase.orderStatus === 'shipped' ||
+    purchase.orderStatus === 'arrived' ||
+    purchase.orderStatus === 'received' ||
+    purchase.orderStatus === 'cancelled'
+  ) {
+    return purchase.orderStatus;
+  }
+  // Legacy purchases without orderStatus are already arrived in stock
+  return 'arrived';
+}
+
+export function getPurchaseOrderStatusLabel(purchase: StockPurchase): string {
+  const status = getPurchaseOrderStatus(purchase);
+  switch (status) {
+    case 'ordered':
+      return 'Ordered';
+    case 'shipped':
+      return 'Shipped';
+    case 'received':
+      return 'Received';
+    case 'arrived':
+      return 'Arrived';
+    case 'cancelled':
+      return 'Cancelled';
+  }
+}
+
+export function isPurchaseStockArrived(purchase: StockPurchase): boolean {
+  const status = getPurchaseOrderStatus(purchase);
+  return status === 'arrived' || status === 'received';
+}
+
+export function isPurchaseInTransit(purchase: StockPurchase): boolean {
+  const status = getPurchaseOrderStatus(purchase);
+  return status === 'ordered' || status === 'shipped';
+}
+
+export function getPurchaseEffectiveStockDate(purchase: StockPurchase): string {
+  return purchase.arrivalDate || purchase.purchaseDate;
+}
+
+function diffYmdDays(fromYmd: string, toYmd: string): number {
+  const [y1, m1, d1] = fromYmd.split('-').map(Number);
+  const [y2, m2, d2] = toYmd.split('-').map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1, 12, 0, 0);
+  const t2 = Date.UTC(y2, m2 - 1, d2, 12, 0, 0);
+  return Math.round((t2 - t1) / (24 * 60 * 60 * 1000));
+}
+
+export function isPurchaseOverdue(
+  purchase: StockPurchase,
+  todayOverride?: string
+): { isOverdue: boolean; daysPastExpected: number } {
+  if (!isPurchaseInTransit(purchase) || !purchase.expectedArrivalDate) {
+    return { isOverdue: false, daysPastExpected: 0 };
+  }
+  const today = todayOverride || getNairobiTodayDate();
+  const daysPastExpected = diffYmdDays(purchase.expectedArrivalDate, today);
+  return {
+    isOverdue: daysPastExpected >= 7,
+    daysPastExpected,
+  };
+}
+
+export function computeCashTiedUpInTransit(
+  purchases: StockPurchase[],
+  supplierPayments: SupplierPayment[]
+): { cashTiedUpInTransit: number; inTransitOrdersCount: number; paidInTransitCount: number } {
+  let cashTiedUpInTransit = 0;
+  let inTransitOrdersCount = 0;
+  let paidInTransitCount = 0;
+
+  for (const pur of purchases) {
+    if (!isPurchaseInTransit(pur)) continue;
+    inTransitOrdersCount += 1;
+    const summary = getPurchasePaymentSummary(pur, supplierPayments);
+    if (summary.amountPaid > 0) {
+      cashTiedUpInTransit += summary.amountPaid;
+      paidInTransitCount += 1;
+    }
+  }
+
+  return { cashTiedUpInTransit, inTransitOrdersCount, paidInTransitCount };
+}
+
 export function getPurchasePaymentSummary(
   purchase: StockPurchase,
   supplierPayments: SupplierPayment[]
@@ -74,15 +189,21 @@ export function getPurchasePaymentSummary(
     amountPaid = Math.min(totalAmount, loggedPaid);
   }
 
-  const outstandingBalance = Math.max(0, totalAmount - amountPaid);
+  const orderStatus = getPurchaseOrderStatus(purchase);
+  const outstandingBalance =
+    orderStatus === 'cancelled' ? 0 : Math.max(0, totalAmount - amountPaid);
   const paymentStatus: PaymentStatus =
-    outstandingBalance === 0
-      ? 'paid'
-      : amountPaid > 0
+    orderStatus === 'cancelled'
+      ? amountPaid > 0
         ? 'partial'
-        : purchase.paymentStatus === 'partial'
+        : 'unpaid'
+      : outstandingBalance === 0
+        ? 'paid'
+        : amountPaid > 0
           ? 'partial'
-          : 'unpaid';
+          : purchase.paymentStatus === 'partial'
+            ? 'partial'
+            : 'unpaid';
 
   return {
     totalAmount,
@@ -164,6 +285,7 @@ export function buildUnifiedLedger(params: {
   expenseCategories: ExpenseCategory[];
   supplierPayments: SupplierPayment[];
   ownerCapital?: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
 }): LedgerEntry[] {
   const categoryMap = new Map(params.expenseCategories.map((c) => [c.id, c.name]));
   const saleReversalByOriginalId = new Map(
@@ -185,30 +307,56 @@ export function buildUnifiedLedger(params: {
 
   const entries: LedgerEntry[] = [];
 
-  // 1. Stock Purchases
+  // 1. Stock Purchases & Orders
   for (const pur of params.purchases) {
     const units = pur.items.reduce((acc, i) => acc + i.quantity, 0);
     const paySummary = getPurchasePaymentSummary(pur, params.supplierPayments);
+    const sourceLabel = getPurchaseSourceLabel(getPurchaseSourceType(pur));
+    const orderStatus = getPurchaseOrderStatus(pur);
+    const orderStatusLabel = getPurchaseOrderStatusLabel(pur);
+    const arrived = isPurchaseStockArrived(pur);
+    const inTransit = isPurchaseInTransit(pur);
+
     entries.push({
       id: `ledger-pur-${pur.id}`,
       sourceId: pur.id,
       date: pur.purchaseDate,
       dateTime: `${pur.purchaseDate}T00:00:00+03:00` > pur.createdAt ? `${pur.purchaseDate}T00:00:00+03:00` : pur.createdAt,
       type: 'purchase',
-      typeLabel: 'Stock Purchase',
+      typeLabel:
+        orderStatus === 'cancelled'
+          ? 'Cancelled Purchase Order'
+          : inTransit
+            ? `Purchase Order (${orderStatusLabel})`
+            : 'Stock Purchase',
       description: `${pur.supplierName || 'Supplier purchase'} (${units} unit${units === 1 ? '' : 's'})`,
       amount: pur.totalLandedCost,
       cashflowSign: 'neutral',
-      category: 'Inventory Acquisition',
+      category: inTransit ? 'Order In Transit' : 'Inventory Acquisition',
       reference: pur.supplierReference || `PUR-${pur.id.slice(0, 6).toUpperCase()}`,
-      paymentMethod: `Status: ${paySummary.paymentStatus}`,
+      paymentMethod: `${sourceLabel} · ${paySummary.paymentStatus}`,
       partyName: pur.supplierName || 'Direct Supplier',
-      status: 'active',
+      status: orderStatus === 'cancelled' ? 'reversed' : 'active',
       notes: pur.notes,
+      auditSummary: inTransit
+        ? `In transit (${orderStatusLabel})${pur.expectedArrivalDate ? ` · Expected ${pur.expectedArrivalDate}` : ''}`
+        : orderStatus === 'cancelled'
+          ? 'Cancelled before arrival'
+          : pur.arrivalDate && pur.arrivalDate !== pur.purchaseDate
+            ? `Arrived ${pur.arrivalDate}`
+            : undefined,
       auditTrail: [
-        `Goods cost ${formatKsh(pur.totalPurchaseCost)} + Shipping ${formatKsh(pur.shippingTotal)} + Other ${formatKsh(pur.otherCostsTotal)} capitalized into inventory batches (not operating expense).`,
+        inTransit
+          ? `Order in ${orderStatusLabel} status (${sourceLabel}). Stock and FIFO batches are created only when marked arrived. Any money paid upfront (${formatKsh(paySummary.amountPaid)}) counts as Cash tied up in transit.`
+          : orderStatus === 'cancelled'
+            ? `Order cancelled on ${pur.cancelledDate || pur.purchaseDate}. No stock batches created.`
+            : `Goods cost ${formatKsh(pur.totalPurchaseCost)} + Shipping ${formatKsh(pur.shippingTotal)} + Other ${formatKsh(pur.otherCostsTotal)} capitalized into inventory batches (not operating expense).`,
       ],
       breakdown: [
+        { label: 'Source & Status', value: `${sourceLabel} (${orderStatusLabel})` },
+        { label: 'Order Date', value: pur.orderDate || pur.purchaseDate },
+        ...(pur.expectedArrivalDate ? [{ label: 'Expected Arrival', value: pur.expectedArrivalDate }] : []),
+        ...(arrived && pur.arrivalDate ? [{ label: 'Arrival Date', value: pur.arrivalDate }] : []),
         { label: 'Goods Cost', value: formatKsh(pur.totalPurchaseCost) },
         { label: 'Allocated Shipping', value: formatKsh(pur.shippingTotal) },
         { label: 'Allocated Other Costs', value: formatKsh(pur.otherCostsTotal) },
@@ -484,6 +632,34 @@ export function buildUnifiedLedger(params: {
         { label: 'Date', value: cap.entryDate },
         { label: 'Amount Put In', value: formatKsh(cap.amount) },
         { label: 'Accounting Effect', value: 'Increases cash & owner capital (not profit)' },
+      ],
+    });
+  }
+
+  // 9. Owner Withdrawals (cash out, NEVER an expense or profit deduction)
+  for (const w of params.ownerWithdrawals ?? []) {
+    entries.push({
+      id: `ledger-wdr-${w.id}`,
+      sourceId: w.id,
+      date: w.entryDate,
+      dateTime: w.createdAt || `${w.entryDate}T08:00:00+03:00`,
+      type: 'owner_withdrawal',
+      typeLabel: 'Owner Withdrawal',
+      description: w.note || 'Owner withdrawal',
+      amount: w.amount,
+      cashflowSign: 'out',
+      category: 'Owner Drawing (Not Expense)',
+      reference: w.entryRef,
+      status: 'active',
+      notes: w.note,
+      auditTrail: [
+        `Owner withdrew ${formatKsh(w.amount)} from business cash. Reduces cash on hand only — never counted as an expense or profit deduction.`,
+      ],
+      breakdown: [
+        { label: 'Reference', value: w.entryRef },
+        { label: 'Date', value: w.entryDate },
+        { label: 'Amount Withdrawn', value: formatKsh(w.amount) },
+        { label: 'Accounting Effect', value: 'Reduces cash on hand only (not an expense)' },
       ],
     });
   }

@@ -13,9 +13,13 @@ import type {
   ExpenseReversal,
   InventoryBatch,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   PaymentStatus,
   PriceChangeReminder,
   Product,
+  PurchaseOrderStatus,
+  PurchaseSourceType,
+  ReceivedOrderLineSummary,
   Sale,
   SaleBatchConsumption,
   SalePayment,
@@ -50,7 +54,10 @@ import {
   DEFAULT_OPERATING_CATEGORY_NAMES,
   DEFAULT_OTHER_EXPENSE_CATEGORY_NAMES,
   DEFAULT_OTHER_INCOME_CATEGORY_NAMES,
+  getPurchaseOrderStatus,
   getPurchasePaymentSummary,
+  getPurchaseSourceType,
+  isPurchaseInTransit,
 } from '../utils/accounting';
 import { buildDemonstrationDataset } from '../utils/demoData';
 import { extractDatePart, getNairobiTimestamp, getNairobiTodayDate } from '../utils/format';
@@ -71,6 +78,8 @@ class BusinessManagerDatabase extends Dexie {
   expenseReversals!: Table<ExpenseReversal, string>;
   supplierPayments!: Table<SupplierPayment, string>;
   ownerCapital!: Table<OwnerCapitalEntry, string>;
+  ownerWithdrawals!: Table<OwnerWithdrawalEntry, string>;
+  priceChangeReminders!: Table<PriceChangeReminder, string>;
 
   constructor() {
     super('MyBusinessManagerDB');
@@ -138,6 +147,90 @@ class BusinessManagerDatabase extends Dexie {
       supplierPayments: 'id, paymentRef, purchaseId, paymentDate, paymentMethod, createdAt',
       ownerCapital: 'id, entryDate, isDemo, createdAt',
     });
+
+    this.version(6)
+      .stores({
+        products: 'id, name, sku, category, supplier, createdAt',
+        purchases:
+          'id, purchaseDate, sourceType, orderStatus, expectedArrivalDate, supplierReference, paymentStatus, createdAt',
+        batches: 'id, purchaseId, productId, purchaseDate, remainingQty, createdAt',
+        settings: 'id',
+        sales: 'id, saleRef, saleDate, saleDateTime, paymentMethod, paymentStatus, status, createdAt',
+        salePayments: 'id, saleId, paidAt, paymentMethod, createdAt',
+        saleReversals: 'id, originalSaleId, reversalType, createdAt',
+        customerReturns: 'id, returnRef, saleId, saleRef, returnDate, createdAt',
+        stockAdjustments: 'id, adjustmentRef, productId, adjustmentType, adjustmentDate, createdAt',
+        stockCounts: 'id, countRef, countDate, createdAt',
+        expenseCategories: 'id, name, entryKind, isDefault, isArchived, createdAt',
+        expenses: 'id, entryRef, entryKind, categoryId, date, paymentMethod, status, createdAt',
+        expenseReversals: 'id, originalEntryId, reversalType, createdAt',
+        supplierPayments: 'id, paymentRef, purchaseId, paymentDate, paymentMethod, createdAt',
+        ownerCapital: 'id, entryDate, isDemo, createdAt',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('purchases')
+          .toCollection()
+          .modify((pur: Record<string, unknown>) => {
+            if (!pur.sourceType) pur.sourceType = 'local';
+            if (!pur.orderStatus) pur.orderStatus = 'arrived';
+            if (!pur.orderDate && pur.purchaseDate) pur.orderDate = pur.purchaseDate;
+            if (
+              !pur.arrivalDate &&
+              (pur.orderStatus === 'arrived' || pur.orderStatus === 'received') &&
+              pur.purchaseDate
+            ) {
+              pur.arrivalDate = pur.purchaseDate;
+            }
+          });
+        await tx
+          .table('products')
+          .toCollection()
+          .modify((prod: Record<string, unknown>) => {
+            if (!prod.defaultSourceType) prod.defaultSourceType = 'local';
+          });
+      });
+
+    this.version(7).stores({
+      products: 'id, name, sku, category, supplier, createdAt',
+      purchases:
+        'id, purchaseDate, sourceType, orderStatus, expectedArrivalDate, supplierReference, paymentStatus, createdAt',
+      batches: 'id, purchaseId, productId, purchaseDate, remainingQty, createdAt',
+      settings: 'id',
+      sales: 'id, saleRef, saleDate, saleDateTime, paymentMethod, paymentStatus, status, createdAt',
+      salePayments: 'id, saleId, paidAt, paymentMethod, createdAt',
+      saleReversals: 'id, originalSaleId, reversalType, createdAt',
+      customerReturns: 'id, returnRef, saleId, saleRef, returnDate, createdAt',
+      stockAdjustments: 'id, adjustmentRef, productId, adjustmentType, adjustmentDate, createdAt',
+      stockCounts: 'id, countRef, countDate, createdAt',
+      expenseCategories: 'id, name, entryKind, isDefault, isArchived, createdAt',
+      expenses: 'id, entryRef, entryKind, categoryId, date, paymentMethod, status, createdAt',
+      expenseReversals: 'id, originalEntryId, reversalType, createdAt',
+      supplierPayments: 'id, paymentRef, purchaseId, paymentDate, paymentMethod, createdAt',
+      ownerCapital: 'id, entryDate, isDemo, createdAt',
+      ownerWithdrawals: 'id, entryDate, isDemo, createdAt',
+    });
+
+    this.version(8).stores({
+      products: 'id, name, sku, category, supplier, createdAt',
+      purchases:
+        'id, purchaseDate, sourceType, orderStatus, expectedArrivalDate, supplierReference, paymentStatus, createdAt',
+      batches: 'id, purchaseId, productId, purchaseDate, remainingQty, createdAt',
+      settings: 'id',
+      sales: 'id, saleRef, saleDate, saleDateTime, paymentMethod, paymentStatus, status, createdAt',
+      salePayments: 'id, saleId, paidAt, paymentMethod, createdAt',
+      saleReversals: 'id, originalSaleId, reversalType, createdAt',
+      customerReturns: 'id, returnRef, saleId, saleRef, returnDate, createdAt',
+      stockAdjustments: 'id, adjustmentRef, productId, adjustmentType, adjustmentDate, createdAt',
+      stockCounts: 'id, countRef, countDate, createdAt',
+      expenseCategories: 'id, name, entryKind, isDefault, isArchived, createdAt',
+      expenses: 'id, entryRef, entryKind, categoryId, date, paymentMethod, status, createdAt',
+      expenseReversals: 'id, originalEntryId, reversalType, createdAt',
+      supplierPayments: 'id, paymentRef, purchaseId, paymentDate, paymentMethod, createdAt',
+      ownerCapital: 'id, entryDate, isDemo, createdAt',
+      ownerWithdrawals: 'id, entryDate, isDemo, createdAt',
+      priceChangeReminders: 'id, saleId, productId, finishedBatchId, createdAt',
+    });
   }
 }
 
@@ -159,6 +252,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   performanceSetupPromptDismissed: false,
   excludeDemoData: false,
   weeklyNotificationEnabled: false,
+  importSeaLeadDays: 45,
+  importAirLeadDays: 14,
+  importSafetyBufferDays: 14,
+  localSafetyBufferDays: 3,
 };
 
 export async function ensureDefaultSettings(): Promise<AppSettings> {
@@ -193,6 +290,22 @@ export async function updateAppSettings(patch: Partial<Omit<AppSettings, 'id'>>)
       patch.deadStockDays !== undefined
         ? Math.max(14, parseWholeInt(patch.deadStockDays, 60))
         : (current.deadStockDays ?? 60),
+    importSeaLeadDays:
+      patch.importSeaLeadDays !== undefined
+        ? Math.max(1, parseWholeInt(patch.importSeaLeadDays, 45))
+        : (current.importSeaLeadDays ?? 45),
+    importAirLeadDays:
+      patch.importAirLeadDays !== undefined
+        ? Math.max(1, parseWholeInt(patch.importAirLeadDays, 14))
+        : (current.importAirLeadDays ?? 14),
+    importSafetyBufferDays:
+      patch.importSafetyBufferDays !== undefined
+        ? Math.max(0, parseWholeInt(patch.importSafetyBufferDays, 14))
+        : (current.importSafetyBufferDays ?? 14),
+    localSafetyBufferDays:
+      patch.localSafetyBufferDays !== undefined
+        ? Math.max(0, parseWholeInt(patch.localSafetyBufferDays, 3))
+        : (current.localSafetyBufferDays ?? 3),
   });
 }
 
@@ -207,6 +320,7 @@ export interface ProductInput {
   minStockAlert: number;
   targetMarkupPct: number;
   sellingPrice?: number;
+  defaultSourceType?: PurchaseSourceType;
 }
 
 export async function saveProduct(input: ProductInput): Promise<Product> {
@@ -230,6 +344,8 @@ export async function saveProduct(input: ProductInput): Promise<Product> {
     minStockAlert: parseWholeInt(input.minStockAlert, 0),
     targetMarkupPct: parseWholeInt(input.targetMarkupPct, 0),
     sellingPrice: resolvedSellingPrice,
+    defaultSourceType:
+      input.defaultSourceType ?? existing?.defaultSourceType ?? 'local',
     isDemo: existing?.isDemo,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -254,6 +370,52 @@ export async function updateProductSellingPrice(
   return updated;
 }
 
+export async function dismissPriceChangeReminder(reminderId: string): Promise<void> {
+  await db.priceChangeReminders.delete(reminderId);
+}
+
+export async function acceptPriceChangeFromReminder(
+  reminder: PriceChangeReminder
+): Promise<Product | undefined> {
+  return db.transaction('rw', [db.products, db.priceChangeReminders], async () => {
+    const existing = await db.products.get(reminder.productId);
+    let updated: Product | undefined;
+    if (existing) {
+      updated = {
+        ...existing,
+        sellingPrice: parseWholeKsh(reminder.suggestedPrice),
+        updatedAt: getNairobiTimestamp(),
+      };
+      await db.products.put(updated);
+    }
+    await db.priceChangeReminders.delete(reminder.id);
+    return updated;
+  });
+}
+
+export async function keepCurrentPriceFromReminder(
+  reminder: PriceChangeReminder
+): Promise<Product | undefined> {
+  return db.transaction('rw', [db.products, db.priceChangeReminders], async () => {
+    const existing = await db.products.get(reminder.productId);
+    let updated: Product | undefined;
+    if (
+      existing &&
+      (typeof existing.sellingPrice !== 'number' || existing.sellingPrice <= 0) &&
+      reminder.currentSellingPrice > 0
+    ) {
+      updated = {
+        ...existing,
+        sellingPrice: parseWholeKsh(reminder.currentSellingPrice),
+        updatedAt: getNairobiTimestamp(),
+      };
+      await db.products.put(updated);
+    }
+    await db.priceChangeReminders.delete(reminder.id);
+    return updated;
+  });
+}
+
 export async function deleteProduct(productId: string): Promise<{ ok: boolean; reason?: string }> {
   const batchesCount = await db.batches.where('productId').equals(productId).count();
   if (batchesCount > 0) {
@@ -270,6 +432,14 @@ export async function deleteProduct(productId: string): Promise<{ ok: boolean; r
       reason: 'This product is referenced by recorded sales.',
     };
   }
+  const allPurchases = await db.purchases.toArray();
+  const usedInPurchases = allPurchases.some((p) => p.items.some((i) => i.productId === productId));
+  if (usedInPurchases) {
+    return {
+      ok: false,
+      reason: 'This product is referenced by recorded purchase orders.',
+    };
+  }
   const adjCount = await db.stockAdjustments.where('productId').equals(productId).count();
   if (adjCount > 0) {
     return {
@@ -282,7 +452,11 @@ export async function deleteProduct(productId: string): Promise<{ ok: boolean; r
 }
 
 export interface RecordStockPurchaseInput {
-  purchaseDate: string;
+  purchaseDate: string; // Order date (or purchase date for local received)
+  sourceType?: PurchaseSourceType;
+  orderStatus?: PurchaseOrderStatus;
+  expectedArrivalDate?: string;
+  arrivalDate?: string;
   supplierName: string;
   supplierReference: string;
   paymentStatus: PaymentStatus;
@@ -300,6 +474,17 @@ export async function recordStockPurchase(
 ): Promise<StockPurchase> {
   const now = getNairobiTimestamp();
   const purchaseId = crypto.randomUUID();
+  const sourceType: PurchaseSourceType = input.sourceType ?? 'local';
+
+  let orderStatus: PurchaseOrderStatus;
+  if (sourceType === 'local') {
+    orderStatus = input.orderStatus === 'ordered' ? 'ordered' : 'received';
+  } else {
+    orderStatus =
+      input.orderStatus === 'shipped' || input.orderStatus === 'arrived'
+        ? input.orderStatus
+        : 'ordered';
+  }
 
   const cleanShippingTotal =
     input.allocationMethod === 'manual'
@@ -321,25 +506,46 @@ export async function recordStockPurchase(
   const totalPurchaseCost = allocatedLines.reduce((acc, l) => acc + l.linePurchaseCost, 0);
   const totalLandedCost = allocatedLines.reduce((acc, l) => acc + l.lineLandedCostTotal, 0);
 
+  // Local purchases are ALWAYS paid on the spot (no credit or due-date).
   let amountPaid = 0;
-  if (input.paymentStatus === 'paid') {
+  if (sourceType === 'local') {
+    amountPaid = totalLandedCost;
+  } else if (input.paymentStatus === 'paid') {
     amountPaid = totalLandedCost;
   } else if (input.paymentStatus === 'partial') {
     amountPaid = Math.min(totalLandedCost, parseWholeKsh(input.amountPaidNow ?? 0));
   }
   const outstandingBalance = Math.max(0, totalLandedCost - amountPaid);
   const resolvedPaymentStatus: PaymentStatus =
-    outstandingBalance === 0
+    sourceType === 'local'
       ? 'paid'
-      : amountPaid > 0
-        ? 'partial'
-        : input.paymentStatus === 'partial'
+      : outstandingBalance === 0
+        ? 'paid'
+        : amountPaid > 0
           ? 'partial'
-          : 'unpaid';
+          : input.paymentStatus === 'partial'
+            ? 'partial'
+            : 'unpaid';
+
+  const isArrivedNow = orderStatus === 'received' || orderStatus === 'arrived';
+  const effectiveArrivalDate = isArrivedNow
+    ? input.arrivalDate || input.purchaseDate
+    : undefined;
+  const effectiveArrivedAt = isArrivedNow ? now : undefined;
 
   const purchase: StockPurchase = {
     id: purchaseId,
     purchaseDate: input.purchaseDate,
+    sourceType,
+    orderStatus,
+    orderDate: input.purchaseDate,
+    expectedArrivalDate:
+      orderStatus === 'ordered' || orderStatus === 'shipped' || sourceType !== 'local'
+        ? input.expectedArrivalDate?.trim() || undefined
+        : undefined,
+    shippedDate: orderStatus === 'shipped' ? input.purchaseDate : undefined,
+    arrivalDate: effectiveArrivalDate,
+    arrivedAt: effectiveArrivedAt,
     supplierName: input.supplierName.trim(),
     supplierReference: input.supplierReference.trim(),
     paymentStatus: resolvedPaymentStatus,
@@ -355,26 +561,31 @@ export async function recordStockPurchase(
     createdAt: now,
   };
 
-  const batches: InventoryBatch[] = allocatedLines.map((line) => ({
-    id: crypto.randomUUID(),
-    purchaseId,
-    productId: line.productId,
-    purchaseDate: input.purchaseDate,
-    supplierReference: input.supplierReference.trim(),
-    initialQty: line.quantity,
-    remainingQty: line.quantity,
-    unitPurchaseCost: line.unitPurchaseCost,
-    allocatedShippingPerUnit: line.allocatedShippingPerUnit,
-    allocatedOtherPerUnit: line.allocatedOtherPerUnit,
-    allocatedShippingTotal: line.allocatedShippingTotal,
-    allocatedOtherTotal: line.allocatedOtherTotal,
-    landedCostPerUnit: line.landedCostPerUnit,
-    createdAt: now,
-  }));
+  // Stock and FIFO batches are created ONLY when the order is Received / Arrived.
+  const batches: InventoryBatch[] = isArrivedNow
+    ? allocatedLines.map((line) => ({
+        id: crypto.randomUUID(),
+        purchaseId,
+        productId: line.productId,
+        purchaseDate: effectiveArrivalDate!,
+        supplierReference: input.supplierReference.trim(),
+        initialQty: line.quantity,
+        remainingQty: line.quantity,
+        unitPurchaseCost: line.unitPurchaseCost,
+        allocatedShippingPerUnit: line.allocatedShippingPerUnit,
+        allocatedOtherPerUnit: line.allocatedOtherPerUnit,
+        allocatedShippingTotal: line.allocatedShippingTotal,
+        allocatedOtherTotal: line.allocatedOtherTotal,
+        landedCostPerUnit: line.landedCostPerUnit,
+        createdAt: now,
+      }))
+    : [];
 
   await db.transaction('rw', db.purchases, db.batches, db.supplierPayments, async () => {
     await db.purchases.add(purchase);
-    await db.batches.bulkAdd(batches);
+    if (batches.length > 0) {
+      await db.batches.bulkAdd(batches);
+    }
 
     if (amountPaid > 0) {
       const existingSP = await db.supplierPayments.toArray();
@@ -389,7 +600,10 @@ export async function recordStockPurchase(
         paymentMethod: input.paymentMethod ?? 'Cash',
         paymentDate: input.purchaseDate,
         paidAt: `${input.purchaseDate}T09:00:00+03:00`,
-        note: 'Initial supplier payment at purchase',
+        note:
+          isArrivedNow
+            ? 'Initial supplier payment at purchase'
+            : 'Advance supplier payment for order in transit',
         isInitial: true,
         createdAt: now,
       });
@@ -399,12 +613,209 @@ export async function recordStockPurchase(
   return purchase;
 }
 
+export async function markPurchaseOrderShipped(
+  purchaseId: string,
+  shippedDate?: string
+): Promise<StockPurchase> {
+  return db.transaction('rw', db.purchases, async () => {
+    const pur = await db.purchases.get(purchaseId);
+    if (!pur) throw new Error('Purchase order not found.');
+    const status = getPurchaseOrderStatus(pur);
+    if (status !== 'ordered') {
+      throw new Error('Only orders in Ordered status can be marked as shipped.');
+    }
+    const cleanDate = shippedDate || getNairobiTodayDate();
+    const updated: StockPurchase = {
+      ...pur,
+      orderStatus: 'shipped',
+      shippedDate: cleanDate,
+    };
+    await db.purchases.put(updated);
+    return updated;
+  });
+}
+
+export interface MarkPurchaseOrderArrivedInput {
+  purchaseId: string;
+  arrivalDate: string;
+  lines: Array<{
+    lineIndex: number;
+    productId: string;
+    receivedQty: number;
+    shortageReason?: string;
+  }>;
+}
+
+export async function markPurchaseOrderArrived(
+  input: MarkPurchaseOrderArrivedInput
+): Promise<{
+  purchase: StockPurchase;
+  batchesCreated: InventoryBatch[];
+  shortfallAdjustments: StockAdjustment[];
+}> {
+  const arrivalDate = input.arrivalDate || getNairobiTodayDate();
+  const today = getNairobiTodayDate();
+  const now = getNairobiTimestamp();
+  const baseArrivalIso = arrivalDate === today ? now : `${arrivalDate}T08:00:00+03:00`;
+
+  return db.transaction('rw', [db.purchases, db.batches, db.stockAdjustments], async () => {
+    const pur = await db.purchases.get(input.purchaseId);
+    if (!pur) throw new Error('Purchase order not found.');
+    if (!isPurchaseInTransit(pur)) {
+      throw new Error('This order is already arrived or cancelled.');
+    }
+
+    const lineInputMap = new Map(input.lines.map((l) => [l.lineIndex, l]));
+    const batchesToAdd: InventoryBatch[] = [];
+    const adjustmentsToAdd: StockAdjustment[] = [];
+    const receivedSummary: ReceivedOrderLineSummary[] = [];
+
+    const existingAdj = await db.stockAdjustments.toArray();
+    const workingAdj = [...existingAdj];
+
+    for (let idx = 0; idx < pur.items.length; idx++) {
+      const item = pur.items[idx];
+      const lineInput = lineInputMap.get(idx);
+      const orderedQty = item.quantity;
+      const receivedQty = lineInput
+        ? parseWholeInt(lineInput.receivedQty, orderedQty)
+        : orderedQty;
+
+      if (receivedQty < 0 || receivedQty > orderedQty) {
+        throw new Error(
+          `Received quantity for ${item.productName} must be between 0 and ${orderedQty}.`
+        );
+      }
+
+      const shortfallQty = orderedQty - receivedQty;
+      const cleanShortageReason = lineInput?.shortageReason?.trim() ?? '';
+      if (shortfallQty > 0 && !cleanShortageReason) {
+        throw new Error(
+          `Enter a reason for the ${shortfallQty}-unit shortage on ${item.productName}.`
+        );
+      }
+
+      receivedSummary.push({
+        productId: item.productId,
+        productName: item.productName,
+        sku: item.sku,
+        orderedQty,
+        receivedQty,
+        shortfallQty,
+      });
+
+      if (receivedQty > 0) {
+        batchesToAdd.push({
+          id: crypto.randomUUID(),
+          purchaseId: pur.id,
+          productId: item.productId,
+          purchaseDate: arrivalDate,
+          supplierReference: pur.supplierReference,
+          initialQty: receivedQty,
+          remainingQty: receivedQty,
+          unitPurchaseCost: item.unitPurchaseCost,
+          allocatedShippingPerUnit: item.allocatedShippingPerUnit,
+          allocatedOtherPerUnit: item.allocatedOtherPerUnit,
+          allocatedShippingTotal: receivedQty * item.allocatedShippingPerUnit,
+          allocatedOtherTotal: receivedQty * item.allocatedOtherPerUnit,
+          landedCostPerUnit: item.landedCostPerUnit,
+          isDemo: pur.isDemo,
+          createdAt: baseArrivalIso,
+        });
+      }
+
+      if (shortfallQty > 0) {
+        const adjustmentRef = computeNextSequentialRef(
+          workingAdj,
+          (a) => a.adjustmentRef,
+          'ADJ'
+        );
+        const orderLabel = pur.supplierReference || `PO-${pur.id.slice(0, 6).toUpperCase()}`;
+        const adjTs =
+          arrivalDate === today
+            ? new Date(Date.now() + idx + 1).toISOString()
+            : `${arrivalDate}T08:00:${String(idx + 1).padStart(2, '0')}+03:00`;
+
+        const adj: StockAdjustment = {
+          id: crypto.randomUUID(),
+          adjustmentRef,
+          productId: item.productId,
+          productName: item.productName,
+          sku: item.sku,
+          adjustmentType: 'Other',
+          direction: 'out',
+          quantity: shortfallQty,
+          signedQuantity: -shortfallQty,
+          adjustmentDate: arrivalDate,
+          reason: `Order shortfall (${orderLabel}): ${cleanShortageReason}`,
+          totalCost: shortfallQty * item.landedCostPerUnit,
+          isLoss: false,
+          batchesAffected: [],
+          purchaseId: pur.id,
+          isOrderShortfall: true,
+          isDemo: pur.isDemo,
+          createdAt: adjTs,
+        };
+        workingAdj.push(adj);
+        adjustmentsToAdd.push(adj);
+      }
+    }
+
+    const sourceType = getPurchaseSourceType(pur);
+    const updatedPurchase: StockPurchase = {
+      ...pur,
+      orderStatus: sourceType === 'local' ? 'received' : 'arrived',
+      arrivalDate,
+      arrivedAt: baseArrivalIso,
+      receivedItems: receivedSummary,
+      shortfallAdjustmentIds: adjustmentsToAdd.map((a) => a.id),
+    };
+
+    if (batchesToAdd.length > 0) {
+      await db.batches.bulkAdd(batchesToAdd);
+    }
+    if (adjustmentsToAdd.length > 0) {
+      await db.stockAdjustments.bulkAdd(adjustmentsToAdd);
+    }
+    await db.purchases.put(updatedPurchase);
+
+    return {
+      purchase: updatedPurchase,
+      batchesCreated: batchesToAdd,
+      shortfallAdjustments: adjustmentsToAdd,
+    };
+  });
+}
+
+export async function cancelPurchaseOrder(
+  purchaseId: string,
+  reason?: string
+): Promise<StockPurchase> {
+  return db.transaction('rw', db.purchases, async () => {
+    const pur = await db.purchases.get(purchaseId);
+    if (!pur) throw new Error('Purchase order not found.');
+    if (!isPurchaseInTransit(pur)) {
+      throw new Error('Only Ordered or Shipped orders can be cancelled.');
+    }
+    const updated: StockPurchase = {
+      ...pur,
+      orderStatus: 'cancelled',
+      cancelledDate: getNairobiTodayDate(),
+      cancelReason: reason?.trim() || 'Order cancelled',
+      outstandingBalance: 0,
+    };
+    await db.purchases.put(updated);
+    return updated;
+  });
+}
+
 export async function updatePurchasePaymentStatus(
   purchaseId: string,
   paymentStatus: PaymentStatus
 ): Promise<void> {
   const pur = await db.purchases.get(purchaseId);
   if (!pur) return;
+  if (getPurchaseOrderStatus(pur) === 'cancelled') return;
   if (paymentStatus === 'paid') {
     await db.purchases.update(purchaseId, {
       paymentStatus: 'paid',
@@ -425,6 +836,7 @@ export async function updatePurchasePaymentStatus(
 export async function deleteStockPurchase(
   purchaseId: string
 ): Promise<{ ok: boolean; reason?: string }> {
+  const pur = await db.purchases.get(purchaseId);
   const batches = await db.batches.where('purchaseId').equals(purchaseId).toArray();
   const hasConsumedStock = batches.some((b) => b.remainingQty < b.initialQty);
   if (hasConsumedStock) {
@@ -445,11 +857,23 @@ export async function deleteStockPurchase(
     };
   }
 
-  await db.transaction('rw', db.purchases, db.batches, db.supplierPayments, async () => {
-    await db.batches.where('purchaseId').equals(purchaseId).delete();
-    await db.supplierPayments.where('purchaseId').equals(purchaseId).delete();
-    await db.purchases.delete(purchaseId);
-  });
+  const shortfallIds = pur?.shortfallAdjustmentIds ?? [];
+
+  await db.transaction(
+    'rw',
+    db.purchases,
+    db.batches,
+    db.supplierPayments,
+    db.stockAdjustments,
+    async () => {
+      await db.batches.where('purchaseId').equals(purchaseId).delete();
+      await db.supplierPayments.where('purchaseId').equals(purchaseId).delete();
+      if (shortfallIds.length > 0) {
+        await db.stockAdjustments.bulkDelete(shortfallIds);
+      }
+      await db.purchases.delete(purchaseId);
+    }
+  );
   return { ok: true };
 }
 
@@ -495,7 +919,7 @@ export async function recordSaleWithReminders(
 
   return db.transaction(
     'rw',
-    [db.products, db.batches, db.sales, db.salePayments],
+    [db.products, db.batches, db.sales, db.salePayments, db.priceChangeReminders],
     async () => {
       const [allProducts, allBatches, allSales] = await Promise.all([
         db.products.toArray(),
@@ -563,7 +987,16 @@ export async function recordSaleWithReminders(
         preSaleBatches: allBatches,
         batchDeltas: fifoPlan.batchDeltas,
         products: allProducts,
-      });
+      }).map((rem) => ({
+        ...rem,
+        isDemo: sale.isDemo ? true : undefined,
+        createdAt: now,
+      }));
+
+      for (const rem of priceChangeReminders) {
+        await db.priceChangeReminders.where('productId').equals(rem.productId).delete();
+        await db.priceChangeReminders.put(rem);
+      }
 
       return { sale, priceChangeReminders };
     }
@@ -678,7 +1111,7 @@ export async function reverseAndDeleteSale(
 
   return db.transaction(
     'rw',
-    [db.batches, db.sales, db.saleReversals, db.customerReturns],
+    [db.batches, db.sales, db.saleReversals, db.customerReturns, db.priceChangeReminders],
     async () => {
       const sale = await db.sales.get(saleId);
       if (!sale) throw new Error('Sale not found.');
@@ -726,6 +1159,7 @@ export async function reverseAndDeleteSale(
         reversalId,
         reversedAt: now,
       });
+      await db.priceChangeReminders.where('saleId').equals(sale.id).delete();
 
       return reversal;
     }
@@ -745,7 +1179,15 @@ export async function reverseAndEditSale(
 
   return db.transaction(
     'rw',
-    [db.products, db.batches, db.sales, db.salePayments, db.saleReversals, db.customerReturns],
+    [
+      db.products,
+      db.batches,
+      db.sales,
+      db.salePayments,
+      db.saleReversals,
+      db.customerReturns,
+      db.priceChangeReminders,
+    ],
     async () => {
       const originalSale = await db.sales.get(originalSaleId);
       if (!originalSale) throw new Error('Original sale not found.');
@@ -864,12 +1306,23 @@ export async function reverseAndEditSale(
         replacedBySaleRef: replacementSaleRef,
       });
 
+      await db.priceChangeReminders.where('saleId').equals(originalSale.id).delete();
+
       const priceChangeReminders = detectPriceChangeRemindersAfterSale({
         sale: replacementSale,
         preSaleBatches: restoredBatchList,
         batchDeltas: fifoPlan.batchDeltas,
         products: allProducts,
-      });
+      }).map((rem) => ({
+        ...rem,
+        isDemo: replacementSale.isDemo ? true : undefined,
+        createdAt: now,
+      }));
+
+      for (const rem of priceChangeReminders) {
+        await db.priceChangeReminders.where('productId').equals(rem.productId).delete();
+        await db.priceChangeReminders.put(rem);
+      }
 
       return { replacementSale, reversal, priceChangeReminders };
     }
@@ -1633,6 +2086,9 @@ export async function recordSupplierPayment(
   return db.transaction('rw', [db.purchases, db.supplierPayments], async () => {
     const purchase = await db.purchases.get(input.purchaseId);
     if (!purchase) throw new Error('Stock purchase not found.');
+    if (getPurchaseOrderStatus(purchase) === 'cancelled') {
+      throw new Error('Cannot record supplier payment for a cancelled order.');
+    }
 
     const existingForPurchase = await db.supplierPayments
       .where('purchaseId')
@@ -1725,7 +2181,47 @@ export async function deleteOwnerCapitalEntry(id: string): Promise<void> {
 }
 
 // ============================================================================
-// JSON BACKUP EXPORT & RESTORE (SUPPORTS v1 THROUGH v6)
+// OWNER WITHDRAWAL ENTRIES (REDUCES CASH ON HAND ONLY, NEVER EXPENSE OR PROFIT)
+// ============================================================================
+
+export interface RecordOwnerWithdrawalInput {
+  amount: number; // integer KSh
+  entryDate: string; // YYYY-MM-DD (Africa/Nairobi)
+  note: string;
+}
+
+export async function addOwnerWithdrawalEntry(
+  input: RecordOwnerWithdrawalInput
+): Promise<OwnerWithdrawalEntry> {
+  const cleanAmount = parseWholeKsh(input.amount);
+  if (cleanAmount <= 0) {
+    throw new Error('Withdrawal amount must be greater than KSh 0.');
+  }
+  const entryDate = input.entryDate || getNairobiTodayDate();
+  const now = getNairobiTimestamp();
+
+  return db.transaction('rw', db.ownerWithdrawals, async () => {
+    const existing = await db.ownerWithdrawals.toArray();
+    const entryRef = computeNextSequentialRef(existing, (e) => e.entryRef, 'WDR');
+    const entry: OwnerWithdrawalEntry = {
+      id: crypto.randomUUID(),
+      entryRef,
+      amount: cleanAmount,
+      entryDate,
+      note: input.note.trim() || 'Owner withdrawal',
+      createdAt: now,
+    };
+    await db.ownerWithdrawals.add(entry);
+    return entry;
+  });
+}
+
+export async function deleteOwnerWithdrawalEntry(id: string): Promise<void> {
+  await db.ownerWithdrawals.delete(id);
+}
+
+// ============================================================================
+// JSON BACKUP EXPORT & RESTORE (SUPPORTS v1 THROUGH v8)
 // ============================================================================
 
 function isSafeImageDataUrl(value: unknown): value is string {
@@ -1754,6 +2250,8 @@ export async function exportBackupPayload(): Promise<BackupPayload> {
     expenseReversals,
     supplierPayments,
     ownerCapital,
+    ownerWithdrawals,
+    priceChangeReminders,
     settings,
   ] = await Promise.all([
     db.products.toArray(),
@@ -1770,12 +2268,14 @@ export async function exportBackupPayload(): Promise<BackupPayload> {
     db.expenseReversals.toArray(),
     db.supplierPayments.toArray(),
     db.ownerCapital.toArray(),
+    db.ownerWithdrawals.toArray(),
+    db.priceChangeReminders.toArray(),
     db.settings.toArray(),
   ]);
 
   return {
     app: 'My Business Manager',
-    schemaVersion: 6,
+    schemaVersion: 8,
     exportedAt,
     currency: 'KSh',
     timezone: 'Africa/Nairobi',
@@ -1794,6 +2294,8 @@ export async function exportBackupPayload(): Promise<BackupPayload> {
       expenseReversals,
       supplierPayments,
       ownerCapital,
+      ownerWithdrawals,
+      priceChangeReminders,
       settings: settings.length > 0 ? settings : [{ ...DEFAULT_SETTINGS, lastBackupAt: exportedAt }],
     },
   };
@@ -1811,6 +2313,7 @@ export interface BackupPreviewSummary {
   expensesCount: number;
   supplierPaymentsCount: number;
   ownerCapitalCount: number;
+  ownerWithdrawalsCount: number;
   productImagesCount: number;
   receiptPhotosCount: number;
   excludedMediaCount: number;
@@ -1837,7 +2340,9 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
       candidate.schemaVersion !== 3 &&
       candidate.schemaVersion !== 4 &&
       candidate.schemaVersion !== 5 &&
-      candidate.schemaVersion !== 6) ||
+      candidate.schemaVersion !== 6 &&
+      candidate.schemaVersion !== 7 &&
+      candidate.schemaVersion !== 8) ||
     !candidate.data
   ) {
     throw new Error('Unrecognized backup format or unsupported schema version.');
@@ -1858,6 +2363,8 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
     expenseReversals,
     supplierPayments,
     ownerCapital,
+    ownerWithdrawals,
+    priceChangeReminders,
     settings,
   } = candidate.data;
   if (!Array.isArray(products) || !Array.isArray(purchases) || !Array.isArray(batches)) {
@@ -1889,39 +2396,69 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
         typeof p.sellingPrice === 'number' && Number.isFinite(p.sellingPrice)
           ? parseWholeKsh(p.sellingPrice)
           : undefined,
+      defaultSourceType:
+        p.defaultSourceType === 'import_sea' || p.defaultSourceType === 'import_air'
+          ? p.defaultSourceType
+          : 'local',
       createdAt: String(p.createdAt ?? getNairobiTimestamp()),
       updatedAt: String(p.updatedAt ?? getNairobiTimestamp()),
     };
   });
 
-  const sanitizedPurchases: StockPurchase[] = purchases.map((pur) => ({
-    ...pur,
-    id: String(pur.id),
-    amountPaid:
-      typeof pur.amountPaid === 'number' ? parseWholeKsh(pur.amountPaid) : undefined,
-    outstandingBalance:
-      typeof pur.outstandingBalance === 'number'
-        ? parseWholeKsh(pur.outstandingBalance)
-        : undefined,
-    shippingTotal: parseWholeKsh(pur.shippingTotal),
-    otherCostsTotal: parseWholeKsh(pur.otherCostsTotal),
-    totalPurchaseCost: parseWholeKsh(pur.totalPurchaseCost),
-    totalLandedCost: parseWholeKsh(pur.totalLandedCost),
-    items: Array.isArray(pur.items)
-      ? pur.items.map((item) => ({
-          ...item,
-          quantity: parseWholeInt(item.quantity, 1),
-          unitPurchaseCost: parseWholeKsh(item.unitPurchaseCost),
-          linePurchaseCost: parseWholeKsh(item.linePurchaseCost),
-          allocatedShippingTotal: parseWholeKsh(item.allocatedShippingTotal),
-          allocatedOtherTotal: parseWholeKsh(item.allocatedOtherTotal),
-          allocatedShippingPerUnit: parseWholeKsh(item.allocatedShippingPerUnit),
-          allocatedOtherPerUnit: parseWholeKsh(item.allocatedOtherPerUnit),
-          landedCostPerUnit: parseWholeKsh(item.landedCostPerUnit),
-          lineLandedCostTotal: parseWholeKsh(item.lineLandedCostTotal),
-        }))
-      : [],
-  }));
+  const sanitizedPurchases: StockPurchase[] = purchases.map((pur) => {
+    const sourceType: PurchaseSourceType =
+      pur.sourceType === 'import_sea' || pur.sourceType === 'import_air'
+        ? pur.sourceType
+        : 'local';
+    const orderStatus: PurchaseOrderStatus =
+      pur.orderStatus === 'ordered' ||
+      pur.orderStatus === 'shipped' ||
+      pur.orderStatus === 'arrived' ||
+      pur.orderStatus === 'received' ||
+      pur.orderStatus === 'cancelled'
+        ? pur.orderStatus
+        : 'arrived';
+
+    return {
+      ...pur,
+      id: String(pur.id),
+      sourceType,
+      orderStatus,
+      orderDate: pur.orderDate ? String(pur.orderDate) : String(pur.purchaseDate),
+      arrivalDate:
+        pur.arrivalDate
+          ? String(pur.arrivalDate)
+          : orderStatus === 'arrived' || orderStatus === 'received'
+            ? String(pur.purchaseDate)
+            : undefined,
+      amountPaid:
+        typeof pur.amountPaid === 'number' ? parseWholeKsh(pur.amountPaid) : undefined,
+      outstandingBalance:
+        orderStatus === 'cancelled'
+          ? 0
+          : typeof pur.outstandingBalance === 'number'
+            ? parseWholeKsh(pur.outstandingBalance)
+            : undefined,
+      shippingTotal: parseWholeKsh(pur.shippingTotal),
+      otherCostsTotal: parseWholeKsh(pur.otherCostsTotal),
+      totalPurchaseCost: parseWholeKsh(pur.totalPurchaseCost),
+      totalLandedCost: parseWholeKsh(pur.totalLandedCost),
+      items: Array.isArray(pur.items)
+        ? pur.items.map((item) => ({
+            ...item,
+            quantity: parseWholeInt(item.quantity, 1),
+            unitPurchaseCost: parseWholeKsh(item.unitPurchaseCost),
+            linePurchaseCost: parseWholeKsh(item.linePurchaseCost),
+            allocatedShippingTotal: parseWholeKsh(item.allocatedShippingTotal),
+            allocatedOtherTotal: parseWholeKsh(item.allocatedOtherTotal),
+            allocatedShippingPerUnit: parseWholeKsh(item.allocatedShippingPerUnit),
+            allocatedOtherPerUnit: parseWholeKsh(item.allocatedOtherPerUnit),
+            landedCostPerUnit: parseWholeKsh(item.landedCostPerUnit),
+            lineLandedCostTotal: parseWholeKsh(item.lineLandedCostTotal),
+          }))
+        : [],
+    };
+  });
 
   const sanitizedBatches: InventoryBatch[] = batches.map((b) => ({
     ...b,
@@ -2114,6 +2651,37 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
       }))
     : [];
 
+  const sanitizedOwnerWithdrawals: OwnerWithdrawalEntry[] = Array.isArray(ownerWithdrawals)
+    ? ownerWithdrawals.map((w, idx) => ({
+        ...w,
+        id: String(w.id),
+        entryRef: String(w.entryRef ?? `WDR-${String(idx + 1).padStart(4, '0')}`),
+        amount: parseWholeKsh(w.amount),
+        entryDate: String(w.entryDate ?? getNairobiTodayDate()),
+        note: String(w.note ?? 'Owner withdrawal'),
+        createdAt: String(w.createdAt ?? getNairobiTimestamp()),
+      }))
+    : [];
+
+  const sanitizedPriceChangeReminders: PriceChangeReminder[] = Array.isArray(priceChangeReminders)
+    ? priceChangeReminders.map((r) => ({
+        ...r,
+        id: String(r.id),
+        productId: String(r.productId),
+        productName: String(r.productName ?? ''),
+        sku: String(r.sku ?? ''),
+        finishedBatchId: String(r.finishedBatchId ?? ''),
+        finishedBatchCost: parseWholeKsh(r.finishedBatchCost),
+        newBatchId: String(r.newBatchId ?? ''),
+        newLandedCostPerUnit: parseWholeKsh(r.newLandedCostPerUnit),
+        currentSellingPrice: parseWholeKsh(r.currentSellingPrice),
+        suggestedPrice: parseWholeKsh(r.suggestedPrice),
+        targetMarkupPct: parseWholeInt(r.targetMarkupPct, 0),
+        saleId: String(r.saleId ?? ''),
+        saleRef: String(r.saleRef ?? ''),
+      }))
+    : [];
+
   const sanitizedSettings: AppSettings[] =
     Array.isArray(settings) && settings.length > 0
       ? settings.map((s) => {
@@ -2175,13 +2743,29 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
               typeof s.weeklyNotificationLastSentWeek === 'string'
                 ? s.weeklyNotificationLastSentWeek
                 : undefined,
+            importSeaLeadDays:
+              typeof s.importSeaLeadDays === 'number' && s.importSeaLeadDays >= 1
+                ? Math.floor(s.importSeaLeadDays)
+                : 45,
+            importAirLeadDays:
+              typeof s.importAirLeadDays === 'number' && s.importAirLeadDays >= 1
+                ? Math.floor(s.importAirLeadDays)
+                : 14,
+            importSafetyBufferDays:
+              typeof s.importSafetyBufferDays === 'number' && s.importSafetyBufferDays >= 0
+                ? Math.floor(s.importSafetyBufferDays)
+                : 14,
+            localSafetyBufferDays:
+              typeof s.localSafetyBufferDays === 'number' && s.localSafetyBufferDays >= 0
+                ? Math.floor(s.localSafetyBufferDays)
+                : 3,
           };
         })
       : [DEFAULT_SETTINGS];
 
   const normalizedPayload: BackupPayload = {
     app: 'My Business Manager',
-    schemaVersion: 6,
+    schemaVersion: 8,
     exportedAt: String(candidate.exportedAt ?? getNairobiTimestamp()),
     currency: 'KSh',
     timezone: 'Africa/Nairobi',
@@ -2200,6 +2784,8 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
       expenseReversals: sanitizedExpenseReversals,
       supplierPayments: sanitizedSupplierPayments,
       ownerCapital: sanitizedOwnerCapital,
+      ownerWithdrawals: sanitizedOwnerWithdrawals,
+      priceChangeReminders: sanitizedPriceChangeReminders,
       settings: sanitizedSettings,
     },
   };
@@ -2216,6 +2802,7 @@ export function validateBackupJson(rawText: string): BackupPreviewSummary {
     expensesCount: sanitizedExpenses.length,
     supplierPaymentsCount: sanitizedSupplierPayments.length,
     ownerCapitalCount: sanitizedOwnerCapital.length,
+    ownerWithdrawalsCount: sanitizedOwnerWithdrawals.length,
     productImagesCount,
     receiptPhotosCount,
     excludedMediaCount,
@@ -2241,6 +2828,8 @@ export async function restoreBackupPayload(payload: BackupPayload): Promise<void
       db.expenseReversals,
       db.supplierPayments,
       db.ownerCapital,
+      db.ownerWithdrawals,
+      db.priceChangeReminders,
       db.settings,
     ],
     async () => {
@@ -2259,6 +2848,8 @@ export async function restoreBackupPayload(payload: BackupPayload): Promise<void
         db.expenseReversals.clear(),
         db.supplierPayments.clear(),
         db.ownerCapital.clear(),
+        db.ownerWithdrawals.clear(),
+        db.priceChangeReminders.clear(),
         db.settings.clear(),
       ]);
 
@@ -2304,6 +2895,12 @@ export async function restoreBackupPayload(payload: BackupPayload): Promise<void
       if (payload.data.ownerCapital && payload.data.ownerCapital.length > 0) {
         await db.ownerCapital.bulkPut(payload.data.ownerCapital);
       }
+      if (payload.data.ownerWithdrawals && payload.data.ownerWithdrawals.length > 0) {
+        await db.ownerWithdrawals.bulkPut(payload.data.ownerWithdrawals);
+      }
+      if (payload.data.priceChangeReminders && payload.data.priceChangeReminders.length > 0) {
+        await db.priceChangeReminders.bulkPut(payload.data.priceChangeReminders);
+      }
       if (payload.data.settings.length > 0) {
         await db.settings.bulkPut(payload.data.settings);
       } else {
@@ -2331,6 +2928,8 @@ export async function clearAllBusinessData(): Promise<void> {
       db.expenseReversals,
       db.supplierPayments,
       db.ownerCapital,
+      db.ownerWithdrawals,
+      db.priceChangeReminders,
     ],
     async () => {
       await Promise.all([
@@ -2347,6 +2946,8 @@ export async function clearAllBusinessData(): Promise<void> {
         db.expenseReversals.clear(),
         db.supplierPayments.clear(),
         db.ownerCapital.clear(),
+        db.ownerWithdrawals.clear(),
+        db.priceChangeReminders.clear(),
       ]);
     }
   );
@@ -2372,6 +2973,8 @@ async function removeDemoRecordsInTransaction(): Promise<number> {
     expenseReversals,
     supplierPayments,
     ownerCapital,
+    ownerWithdrawals,
+    priceChangeReminders,
   ] = await Promise.all([
     db.products.toArray(),
     db.purchases.toArray(),
@@ -2387,6 +2990,8 @@ async function removeDemoRecordsInTransaction(): Promise<number> {
     db.expenseReversals.toArray(),
     db.supplierPayments.toArray(),
     db.ownerCapital.toArray(),
+    db.ownerWithdrawals.toArray(),
+    db.priceChangeReminders.toArray(),
   ]);
 
   const demoProductIds = new Set(products.filter((r) => r.isDemo === true).map((r) => r.id));
@@ -2418,6 +3023,12 @@ async function removeDemoRecordsInTransaction(): Promise<number> {
     .filter((sp) => sp.isDemo === true || demoPurchaseIds.has(sp.purchaseId))
     .map((sp) => sp.id);
   const capIdsToDelete = ownerCapital.filter((c) => c.isDemo === true).map((c) => c.id);
+  const wdrIdsToDelete = ownerWithdrawals.filter((w) => w.isDemo === true).map((w) => w.id);
+  const remIdsToDelete = priceChangeReminders
+    .filter(
+      (r) => r.isDemo === true || demoSaleIds.has(r.saleId) || demoProductIds.has(r.productId)
+    )
+    .map((r) => r.id);
 
   await Promise.all([
     db.products.bulkDelete(Array.from(demoProductIds)),
@@ -2434,6 +3045,8 @@ async function removeDemoRecordsInTransaction(): Promise<number> {
     db.expenseReversals.bulkDelete(expReversalIdsToDelete),
     db.supplierPayments.bulkDelete(spIdsToDelete),
     db.ownerCapital.bulkDelete(capIdsToDelete),
+    db.ownerWithdrawals.bulkDelete(wdrIdsToDelete),
+    db.priceChangeReminders.bulkDelete(remIdsToDelete),
   ]);
 
   return (
@@ -2450,7 +3063,9 @@ async function removeDemoRecordsInTransaction(): Promise<number> {
     demoExpenseIds.size +
     expReversalIdsToDelete.length +
     spIdsToDelete.length +
-    capIdsToDelete.length
+    capIdsToDelete.length +
+    wdrIdsToDelete.length +
+    remIdsToDelete.length
   );
 }
 
@@ -2472,6 +3087,8 @@ export async function removeDemonstrationData(): Promise<{ removedCount: number 
       db.expenseReversals,
       db.supplierPayments,
       db.ownerCapital,
+      db.ownerWithdrawals,
+      db.priceChangeReminders,
     ],
     () => removeDemoRecordsInTransaction()
   );
@@ -2503,6 +3120,8 @@ export async function loadDemonstrationData(): Promise<{
       db.expenseReversals,
       db.supplierPayments,
       db.ownerCapital,
+      db.ownerWithdrawals,
+      db.priceChangeReminders,
     ],
     async () => {
       // Clear any previous demo data first without touching real data

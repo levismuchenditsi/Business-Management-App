@@ -8,6 +8,7 @@ import type {
   LedgerEntry,
   LedgerTransactionType,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   Sale,
   SalePayment,
   SaleReversal,
@@ -32,6 +33,7 @@ interface LedgerViewProps {
   expenseCategories: ExpenseCategory[];
   supplierPayments: SupplierPayment[];
   ownerCapital?: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
 }
 
 const TYPE_FILTERS: Array<{ id: 'all' | LedgerTransactionType; label: string }> = [
@@ -46,6 +48,7 @@ const TYPE_FILTERS: Array<{ id: 'all' | LedgerTransactionType; label: string }> 
   { id: 'customer_return', label: 'Returns' },
   { id: 'stock_adjustment', label: 'Stock Adjustments' },
   { id: 'owner_capital', label: 'Owner Capital' },
+  { id: 'owner_withdrawal', label: 'Owner Withdrawals' },
 ];
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
@@ -60,6 +63,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   expenseCategories,
   supplierPayments,
   ownerCapital = [],
+  ownerWithdrawals = [],
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFrom, setDateFrom] = useState('');
@@ -82,6 +86,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         expenseCategories,
         supplierPayments,
         ownerCapital,
+        ownerWithdrawals,
       }),
     [
       purchases,
@@ -95,6 +100,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       expenseCategories,
       supplierPayments,
       ownerCapital,
+      ownerWithdrawals,
     ]
   );
 

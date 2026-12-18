@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Calendar,
   CheckCircle2,
+  Clock,
   Coins,
   Eye,
   EyeOff,
@@ -13,8 +14,10 @@ import {
   PiggyBank,
   Plus,
   ShoppingCart,
+  Trash2,
   TrendingDown,
   TrendingUp,
+  Truck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import type {
   InventoryBatch,
   NavTab,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   Product,
   Sale,
   SalePayment,
@@ -33,7 +37,12 @@ import type {
   StockPurchase,
   SupplierPayment,
 } from '../types/business';
-import { addOwnerCapitalEntry, updateAppSettings } from '../db/database';
+import {
+  addOwnerCapitalEntry,
+  addOwnerWithdrawalEntry,
+  deleteOwnerWithdrawalEntry,
+  updateAppSettings,
+} from '../db/database';
 import { OfflineChart } from '../components/OfflineChart';
 import { resolveDashboardDateRange } from '../utils/dashboard';
 import { formatNairobiDate, getNairobiTodayDate } from '../utils/format';
@@ -56,6 +65,7 @@ interface PerformanceViewProps {
   stockAdjustments: StockAdjustment[];
   supplierPayments: SupplierPayment[];
   ownerCapital: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
   demoRecordsCount: number;
   onNavigate: (tab: NavTab) => void;
   onAddStockPurchase: (productId?: string) => void;
@@ -150,6 +160,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
   stockAdjustments,
   supplierPayments,
   ownerCapital,
+  ownerWithdrawals = [],
   demoRecordsCount,
   onNavigate,
   onAddStockPurchase,
@@ -160,6 +171,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
   const [customTo, setCustomTo] = useState<string>(today);
   const [openInfoId, setOpenInfoId] = useState<string | null>(null);
   const [paceFilter, setPaceFilter] = useState<'all' | StockPaceStatus>('all');
+  const [costTrendFilter, setCostTrendFilter] = useState<'all' | 'rising' | 'falling'>('all');
 
   // Inline first-use setup form state
   const [capitalAmount, setCapitalAmount] = useState('');
@@ -172,6 +184,16 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [setupSavedNotice, setSetupSavedNotice] = useState<string | null>(null);
+
+  // Owner withdrawal inline form state (inside Investment Recovery)
+  const [showWithdrawalForm, setShowWithdrawalForm] = useState(false);
+  const [withdrawalAmount, setWithdrawalAmount] = useState('');
+  const [withdrawalDate, setWithdrawalDate] = useState(today);
+  const [withdrawalNote, setWithdrawalNote] = useState('');
+  const [withdrawalBusy, setWithdrawalBusy] = useState(false);
+  const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
+  const [withdrawalNotice, setWithdrawalNotice] = useState<string | null>(null);
+  const [confirmDeleteWithdrawalId, setConfirmDeleteWithdrawalId] = useState<string | null>(null);
 
   const toggleInfo = (id: string) => {
     setOpenInfoId((prev) => (prev === id ? null : id));
@@ -196,6 +218,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
         stockAdjustments,
         supplierPayments,
         ownerCapital,
+        ownerWithdrawals,
         settings,
         todayOverride: today,
       }),
@@ -211,10 +234,49 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
       stockAdjustments,
       supplierPayments,
       ownerCapital,
+      ownerWithdrawals,
       settings,
       today,
     ]
   );
+
+  const sortedOwnerWithdrawals = useMemo(
+    () =>
+      [...ownerWithdrawals].sort((a, b) => {
+        if (a.entryDate !== b.entryDate) return b.entryDate.localeCompare(a.entryDate);
+        return b.createdAt.localeCompare(a.createdAt);
+      }),
+    [ownerWithdrawals]
+  );
+
+  const handleAddOwnerWithdrawal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWithdrawalError(null);
+    const cleanAmt = parseWholeKsh(withdrawalAmount);
+    if (cleanAmt <= 0) {
+      setWithdrawalError('Enter a withdrawal amount greater than KSh 0.');
+      return;
+    }
+    setWithdrawalBusy(true);
+    try {
+      const created = await addOwnerWithdrawalEntry({
+        amount: cleanAmt,
+        entryDate: withdrawalDate || today,
+        note: withdrawalNote.trim() || 'Owner withdrawal',
+      });
+      setWithdrawalAmount('');
+      setWithdrawalNote('');
+      setShowWithdrawalForm(false);
+      setWithdrawalNotice(
+        `Recorded ${created.entryRef} (${formatKsh(created.amount)}). Cash on hand lowered without changing profit.`
+      );
+      setTimeout(() => setWithdrawalNotice(null), 4000);
+    } catch (err) {
+      setWithdrawalError(err instanceof Error ? err.message : 'Unable to save owner withdrawal.');
+    } finally {
+      setWithdrawalBusy(false);
+    }
+  };
 
   const showFirstUsePrompt =
     ownerCapital.length === 0 && !settings.performanceSetupPromptDismissed;
@@ -259,6 +321,11 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
     if (paceFilter === 'all') return report.stockVelocity;
     return report.stockVelocity.filter((row) => row.status === paceFilter);
   }, [report.stockVelocity, paceFilter]);
+
+  const filteredCostTrends = useMemo(() => {
+    if (costTrendFilter === 'all') return report.costTrends;
+    return report.costTrends.filter((row) => row.direction === costTrendFilter);
+  }, [report.costTrends, costTrendFilter]);
 
   const paceCounts = useMemo(() => {
     const counts = {
@@ -669,7 +736,11 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate(alert.targetTab)}
+                    onClick={() =>
+                      alert.productId
+                        ? onAddStockPurchase(alert.productId)
+                        : onNavigate(alert.targetTab)
+                    }
                     className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                   >
                     <span>{alert.actionLabel}</span>
@@ -1021,8 +1092,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                 <tr>
                   <th className="py-2.5 pr-3 font-semibold">Product</th>
                   <th className="px-3 py-2.5 font-semibold text-right">Units / Wk</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Stock Left</th>
-                  <th className="px-3 py-2.5 font-semibold text-right">Days Cover</th>
+                  <th className="px-3 py-2.5 font-semibold text-right">Stock (+ Transit)</th>
+                  <th className="px-3 py-2.5 font-semibold text-right">Days Stock Left</th>
                   <th className="px-3 py-2.5 font-semibold text-right">Last Sold</th>
                   <th className="pl-3 py-2.5 font-semibold text-right">Status</th>
                 </tr>
@@ -1035,21 +1106,30 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                         {row.productName}
                       </div>
                       <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        {row.sku} · {row.historyDays}d history
+                        {row.sku} · {row.salesHistoryDays}d sales history
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                      {row.status === 'not_enough_data' ? '—' : `${row.unitsPerWeek}`}
+                      {!row.hasEnoughSalesHistory ? '—' : `${row.unitsPerWeek}`}
                     </td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-200">
-                      {row.currentStock}
+                      <div>{row.currentStock}</div>
+                      {row.unitsInTransit > 0 && (
+                        <div className="text-[10px] text-sky-700 dark:text-sky-400">
+                          +{row.unitsInTransit} transit
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-200">
-                      {row.status === 'not_enough_data'
-                        ? '—'
-                        : row.daysOfStockRemaining === null
-                          ? 'No recent sales'
-                          : `${row.daysOfStockRemaining}d`}
+                      {!row.hasEnoughSalesHistory ? (
+                        <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                          Not enough data
+                        </span>
+                      ) : row.daysOfStockLeftWithTransit === null ? (
+                        'No recent sales'
+                      ) : (
+                        `${row.daysOfStockLeftWithTransit}d`
+                      )}
                     </td>
                     <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                       {row.daysSinceLastSale === null ? 'Never sold' : `${row.daysSinceLastSale}d ago`}
@@ -1196,8 +1276,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
             <MetricInfoButton
               id="info-investment-recovery"
               title="Investment Recovery (Real Cash)"
-              meaning="This checks whether the real cash you actually have in hand covers the money you personally put into the business. Cash you spent to buy stock is not lost — it is sitting on your shelves until you sell it. Money customers still owe you is also not counted until they pay."
-              formula="Money I Have = Cash on Hand (Owner Capital + Customer Payments + Other Income − Supplier Payments − Expenses Paid − Cash Refunds − Other Expenses). Capital Recovered % = min(100, Money I Have ÷ Owner Capital × 100). Still to Recover = max(0, Owner Capital − Money I Have)."
+              meaning="This checks whether the real money you actually hold right now covers all the capital you put into the business. Cash spent on stock, money tied up in orders on the way, and unpaid customer bills are shown separately and not counted until they turn back into cash in hand. Any cash you withdraw as the owner reduces Money I Have, but is not a business expense and never reduces your profit."
+              formula="Money I Have (Cash on Hand) = Owner Capital + Customer Payments + Other Income − Supplier & Shipping Payments − Expenses Paid − Customer Refunds − Other Expenses − Owner Withdrawals. Capital Recovered % = min(100, Money I Have ÷ Owner Capital × 100). Still to Recover = max(0, Owner Capital − Money I Have). Sales Needed (estimate) = Still to Recover ÷ Recent Net Margin."
               activeId={openInfoId}
               onToggle={toggleInfo}
             />
@@ -1226,7 +1306,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
             </div>
             {report.investmentRecovery.isCapitalRecovered ? (
               <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
-                <div className="text-emerald-800 dark:text-emerald-300">Cash above capital</div>
+                <div className="text-emerald-800 dark:text-emerald-300">Cash above your capital</div>
                 <div className="mt-0.5 font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
                   {formatKsh(report.investmentRecovery.cashAboveCapital)}
                 </div>
@@ -1311,7 +1391,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
               )}
           </div>
 
-          {/* Three separate lines clearly labelled as NOT in hand yet */}
+          {/* Four separate lines clearly labelled as NOT in hand yet */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1528] p-3.5 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-slate-700 dark:text-slate-200">
@@ -1334,11 +1414,183 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
+              <span>Cash tied up in transit:</span>
+              <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                {formatKsh(report.investmentRecovery.cashTiedUpInTransit)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
               <span>You still owe suppliers:</span>
               <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
                 {formatKsh(report.investmentRecovery.youStillOweSuppliers)}
               </span>
             </div>
+          </div>
+
+          {/* Owner Withdrawals (reduces Money I Have / cash on hand only; NOT an expense or profit deduction) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1528] p-3.5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-slate-800 dark:text-slate-100">
+                  Owner Withdrawals:{' '}
+                  <span className="font-mono tabular-nums">
+                    {formatKsh(report.investmentRecovery.totalOwnerWithdrawals)}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Reduces cash on hand only — not an expense and does not reduce profit.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWithdrawalForm((prev) => !prev);
+                  setWithdrawalError(null);
+                }}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#0B1528] dark:bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-95 whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{showWithdrawalForm ? 'Close' : 'Record withdrawal'}</span>
+              </button>
+            </div>
+
+            {withdrawalNotice && (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                {withdrawalNotice}
+              </div>
+            )}
+
+            {withdrawalError && (
+              <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-[11px] font-medium text-red-700 dark:text-red-300">
+                {withdrawalError}
+              </div>
+            )}
+
+            {showWithdrawalForm && (
+              <form
+                onSubmit={(e) => void handleAddOwnerWithdrawal(e)}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] p-3 space-y-2.5"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Amount (KSh)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      step={1}
+                      required
+                      value={withdrawalAmount}
+                      onChange={(e) =>
+                        setWithdrawalAmount(e.target.value.replace(/[^0-9]/g, ''))
+                      }
+                      placeholder="e.g. 10000"
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] px-3 font-mono tabular-nums text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Date
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={withdrawalDate}
+                      onChange={(e) => setWithdrawalDate(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] px-3 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Note
+                  </label>
+                  <input
+                    type="text"
+                    value={withdrawalNote}
+                    onChange={(e) => setWithdrawalNote(e.target.value)}
+                    placeholder="e.g. Owner personal drawing"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] px-3 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="submit"
+                    disabled={withdrawalBusy}
+                    className="min-h-[36px] rounded-lg bg-[#0B1528] dark:bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
+                  >
+                    {withdrawalBusy ? 'Saving...' : 'Save Withdrawal'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowWithdrawalForm(false);
+                      setWithdrawalError(null);
+                    }}
+                    className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {sortedOwnerWithdrawals.length > 0 && (
+              <div className="divide-y divide-slate-200/70 dark:divide-slate-800 max-h-44 overflow-y-auto border-t border-slate-200/80 dark:border-slate-800 pt-1">
+                {sortedOwnerWithdrawals.map((w) => (
+                  <div
+                    key={w.id}
+                    className="flex items-center justify-between gap-2 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate">
+                        {w.note}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        {w.entryRef} · {formatNairobiDate(w.entryDate)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono tabular-nums font-bold text-red-600 dark:text-red-400">
+                        − {formatKsh(w.amount)}
+                      </span>
+                      {confirmDeleteWithdrawalId === w.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteOwnerWithdrawalEntry(w.id);
+                              setConfirmDeleteWithdrawalId(null);
+                            }}
+                            className="rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteWithdrawalId(null)}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteWithdrawalId(w.id)}
+                          aria-label={`Remove ${w.entryRef}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       </div>
@@ -1481,8 +1733,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
           <MetricInfoButton
             id="info-safe-reinvest"
             title="Safe to Reinvest"
-            meaning="Paper profit does not equal cash in hand (some profit sits in stock or unpaid customer bills, while owner capital increases cash). Safe to Reinvest subtracts unpaid supplier bills and your safety buffer from cash on hand."
-            formula="Cash on Hand = Owner Capital + Customer Payments + Other Income − Supplier Payments − Operating Expenses − Cash Refunds − Other Expenses. Safe to Reinvest = max(0, Cash on Hand − Unpaid Supplier Bills − Reserve)."
+            meaning="Paper profit does not equal cash in hand (some profit sits in stock or unpaid customer bills, while owner capital increases cash and owner withdrawals lower cash). Safe to Reinvest subtracts unpaid supplier bills and your safety buffer from cash on hand."
+            formula="Cash on Hand = Owner Capital + Customer Payments + Other Income − Supplier & Shipping Payments − Operating Expenses − Cash Refunds − Other Expenses − Owner Withdrawals. Safe to Reinvest = max(0, Cash on Hand − Unpaid Supplier Bills − Reserve)."
             activeId={openInfoId}
             onToggle={toggleInfo}
           />
@@ -1541,13 +1793,32 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                 </span>
               </div>
             )}
+            {report.safeToReinvest.ownerWithdrawalsOut > 0 && (
+              <div className="flex justify-between">
+                <span className="text-slate-600 dark:text-slate-300">
+                  − Owner Withdrawals (not expense)
+                </span>
+                <span className="font-mono tabular-nums font-semibold text-red-600 dark:text-red-400">
+                  − {formatKsh(report.safeToReinvest.ownerWithdrawalsOut)}
+                </span>
+              </div>
+            )}
             <div className="border-t border-slate-200 dark:border-slate-700 pt-2 flex justify-between font-bold text-slate-900 dark:text-white">
               <span>= Estimated Cash on Hand</span>
               <span className="font-mono tabular-nums">
                 {formatKsh(report.safeToReinvest.cashOnHand)}
               </span>
             </div>
-            <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+            <div className="flex justify-between text-[11px] text-sky-700 dark:text-sky-400 pt-1">
+              <span>
+                Cash tied up in transit ({report.safeToReinvest.inTransitOrdersCount} order
+                {report.safeToReinvest.inTransitOrdersCount === 1 ? '' : 's'})
+              </span>
+              <span className="font-mono tabular-nums font-semibold">
+                {formatKsh(report.safeToReinvest.cashTiedUpInTransit)}
+              </span>
+            </div>
+            <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
               <span>All-Time Net Profit (for comparison)</span>
               <span className="font-mono tabular-nums">
                 {formatKsh(report.safeToReinvest.totalBusinessNetProfitAllTime)}
@@ -1664,6 +1935,365 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
             </div>
           )}
         </div>
+      </section>
+
+      {/* SECTION 7: REORDER SUGGESTIONS, LEAD TIMES & MULTI-SOURCE COMPARISON */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111E36] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Truck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                7. Reorder Suggestions &amp; Source Lead Times
+              </h2>
+              <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                Suggestions only — estimates
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Calculated offline from your 30-day sales pace, current stock, units in transit, last
+              3 arrival times per source, and Safe to Reinvest cap.
+            </p>
+          </div>
+          <MetricInfoButton
+            id="info-reorder-suggestions"
+            title="Reorder Date & Quantity Suggestions"
+            meaning="Helps you plan when to place orders so new stock arrives before shelves go empty. Requires at least 14 days of sales history per product; otherwise shows 'Not enough data'."
+            formula="Days Left = (Current Stock + Units in Transit) ÷ 30d Daily Sales. Reorder Date = Today + Days Left − Lead Time − Safety Buffer. Suggested Qty = max(0, Daily Sales × (Lead Time + 30) − Current Stock − Units in Transit), capped by Safe to Reinvest."
+            activeId={openInfoId}
+            onToggle={toggleInfo}
+          />
+        </div>
+
+        {/* Source Lead Times & Safety Buffers Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          {(['local', 'import_sea', 'import_air'] as const).map((srcKey) => {
+            const info = report.leadTimesBySource[srcKey];
+            return (
+              <div
+                key={srcKey}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] p-3 flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-semibold text-slate-900 dark:text-white">{info.label}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {info.isDefault
+                      ? 'Default lead time'
+                      : `Avg of last ${info.sampleCount} arrival${info.sampleCount === 1 ? '' : 's'} (${info.sampleDays.join(', ')}d)`}
+                  </div>
+                </div>
+                <div className="text-right font-mono tabular-nums shrink-0">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    {info.leadTimeDays}d lead
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    +{info.safetyBufferDays}d buffer
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {report.reorderSuggestions.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            Add products and sales history to generate reorder suggestions.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {report.reorderSuggestions.map((item) => (
+              <div
+                key={item.productId}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-[#0B1528]/60 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900 dark:text-white">
+                        {item.productName}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.sku}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <span>On hand: {item.currentStock}</span>
+                      <span>In transit: {item.unitsInTransit}</span>
+                      <span>
+                        30d pace:{' '}
+                        {item.hasEnoughSalesHistory
+                          ? `${Math.round(item.avgDailySales30d * 100) / 100}/day`
+                          : `${item.salesHistoryDays}d history (<14d)`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="text-right">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Days of stock left
+                      </div>
+                      <div
+                        className={`font-mono tabular-nums text-sm font-bold ${
+                          !item.hasEnoughSalesHistory
+                            ? 'font-sans text-xs font-medium text-slate-500 dark:text-slate-400'
+                            : item.daysOfStockLeft !== null && item.daysOfStockLeft <= 14
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {!item.hasEnoughSalesHistory
+                          ? 'Not enough data'
+                          : item.daysOfStockLeft === null
+                            ? 'No recent sales'
+                            : `${item.daysOfStockLeft} days`}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onAddStockPurchase(item.productId)}
+                      className="min-h-[36px] rounded-lg bg-[#0B1528] dark:bg-emerald-600 px-3 text-xs font-semibold text-white whitespace-nowrap hover:opacity-95"
+                    >
+                      Buy Stock
+                    </button>
+                  </div>
+                </div>
+
+                {(item.primaryReorderAlertText || item.stockOutAlertText) && (
+                  <div className="space-y-1.5">
+                    {item.primaryReorderAlertText && (
+                      <div className="flex items-start gap-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-950 dark:text-amber-200">
+                        <Clock className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
+                        <span>{item.primaryReorderAlertText}</span>
+                      </div>
+                    )}
+                    {item.stockOutAlertText && (
+                      <div className="flex items-start gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-900 dark:text-red-200">
+                        <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-red-600 dark:text-red-400" />
+                        <span>{item.stockOutAlertText}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {item.hasEnoughSalesHistory && item.avgDailySales30d > 0 ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {item.sourceOptions.map((opt) => (
+                        <div
+                          key={opt.sourceType}
+                          className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] p-3 text-xs space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {opt.sourceLabel}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              {opt.leadTimeDays}d + {opt.safetyBufferDays}d buf
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Suggested reorder date
+                            </span>
+                            <span
+                              className={`font-mono tabular-nums font-semibold ${
+                                opt.isReorderOverdue
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : opt.isReorderDueSoon
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-slate-900 dark:text-white'
+                              }`}
+                            >
+                              {opt.reorderDate ? formatNairobiDate(opt.reorderDate) : '—'}
+                              {opt.isReorderOverdue ? ' (Past due)' : ''}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Suggested qty (cap)
+                            </span>
+                            <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                              {opt.suggestedQty} units
+                            </span>
+                          </div>
+
+                          {opt.wasCappedBySafeToReinvest && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                              Capped by Safe to Reinvest (target: {opt.rawSuggestedQty} units)
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                            <span>
+                              {opt.lastLandedCostPerUnit > 0
+                                ? `Last batch: ${formatKsh(opt.lastLandedCostPerUnit)}/u`
+                                : 'No prior batch cost'}
+                            </span>
+                            {opt.suggestedQty > 0 && opt.lastLandedCostPerUnit > 0 && (
+                              <span>Est. {formatKsh(opt.estimatedCost)}</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {item.multiSourceComparison && (
+                      <div className="rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 px-3 py-2 text-xs text-sky-950 dark:text-sky-200">
+                        {item.multiSourceComparison.summaryLabel}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {!item.hasEnoughSalesHistory
+                      ? 'Not enough data — record at least 14 days of sales history to estimate a reorder date and suggested quantity.'
+                      : 'No sales recorded in the last 30 days, so no reorder is suggested right now.'}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* SECTION 8: BUYING COST TREND (LAST 5 BATCHES PER PRODUCT) */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111E36] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-[#0B1528] dark:text-emerald-400" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                8. Buying Cost Trend (Last 5 Batches)
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Landed cost per unit across your most recent 5 batches per product with % change from
+              the previous batch
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All (${report.costTrends.length})` },
+                {
+                  id: 'rising',
+                  label: `Rising (${report.costTrends.filter((r) => r.direction === 'rising').length})`,
+                },
+                {
+                  id: 'falling',
+                  label: `Falling (${report.costTrends.filter((r) => r.direction === 'falling').length})`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCostTrendFilter(tab.id)}
+                className={`min-h-[34px] rounded-xl px-3 py-1 text-xs font-semibold transition whitespace-nowrap ${
+                  costTrendFilter === tab.id
+                    ? 'bg-[#0B1528] text-white dark:bg-emerald-600'
+                    : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredCostTrends.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            {report.costTrends.length === 0
+              ? 'No arrived purchase batches recorded yet.'
+              : 'No products match this cost trend filter.'}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredCostTrends.map((row) => (
+              <div
+                key={row.productId}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-[#0B1528]/60 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-sm font-bold text-slate-900 dark:text-white">
+                      {row.productName}
+                    </span>{' '}
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      ({row.sku})
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      Latest: {formatKsh(row.latestLandedCost)}/u
+                    </span>
+                    {row.direction === 'rising' && row.latestPctChangeFromPrev !== null && (
+                      <span className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-2 py-0.5 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                        Rising (+{row.latestPctChangeFromPrev}%)
+                      </span>
+                    )}
+                    {row.direction === 'falling' && row.latestPctChangeFromPrev !== null && (
+                      <span className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        Falling ({row.latestPctChangeFromPrev}%)
+                      </span>
+                    )}
+                    {row.direction === 'steady' && (
+                      <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        Steady (0%)
+                      </span>
+                    )}
+                    {row.direction === 'single' && (
+                      <span className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        1 batch
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                  {row.batches.map((b) => (
+                    <div
+                      key={b.batchId}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                        <span>{formatNairobiDate(b.purchaseDate)}</span>
+                        <span className="font-mono">{b.initialQty}u</span>
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+                        {b.sourceLabel}
+                      </div>
+                      <div className="font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-white">
+                        {formatKsh(b.landedCostPerUnit)}
+                      </div>
+                      <div className="font-mono tabular-nums text-[11px]">
+                        {b.pctChangeFromPrev === null ? (
+                          <span className="font-sans text-slate-400">First batch</span>
+                        ) : b.pctChangeFromPrev > 0 ? (
+                          <span className="font-semibold text-red-600 dark:text-red-400">
+                            +{b.pctChangeFromPrev}% vs prev
+                          </span>
+                        ) : b.pctChangeFromPrev < 0 ? (
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {b.pctChangeFromPrev}% vs prev
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 dark:text-slate-400">0% vs prev</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

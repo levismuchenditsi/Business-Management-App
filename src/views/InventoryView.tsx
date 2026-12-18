@@ -24,7 +24,14 @@ import type {
   SupplierPayment,
 } from '../types/business';
 import { deleteStockPurchase, updatePurchasePaymentStatus } from '../db/database';
-import { getPurchasePaymentSummary } from '../utils/accounting';
+import {
+  getPurchaseOrderStatus,
+  getPurchaseOrderStatusLabel,
+  getPurchasePaymentSummary,
+  getPurchaseSourceLabel,
+  getPurchaseSourceType,
+  isPurchaseInTransit,
+} from '../utils/accounting';
 import { buildProductReconciliation } from '../utils/reconciliation';
 import { formatNairobiDate, formatNairobiDateTime } from '../utils/format';
 import { computeSuggestedPrice, formatKsh } from '../utils/money';
@@ -45,6 +52,7 @@ interface InventoryViewProps {
   onOpenPhysicalCount: () => void;
   onOpenCustomerReturn: () => void;
   onPaySupplier: (purchase: StockPurchase) => void;
+  onOpenOrders?: () => void;
 }
 
 type InventorySubTab = 'reconciliation' | 'batches' | 'purchases' | 'adjustments' | 'returns';
@@ -65,6 +73,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onOpenPhysicalCount,
   onOpenCustomerReturn,
   onPaySupplier,
+  onOpenOrders,
 }) => {
   const [subTab, setSubTab] = useState<InventorySubTab>('reconciliation');
   const [searchQuery, setSearchQuery] = useState('');
@@ -719,6 +728,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ) : (
             sortedPurchases.map((pur) => {
               const paySummary = getPurchasePaymentSummary(pur, supplierPayments);
+              const sourceType = getPurchaseSourceType(pur);
+              const sourceLabel = getPurchaseSourceLabel(sourceType);
+              const orderStatus = getPurchaseOrderStatus(pur);
+              const orderStatusLabel = getPurchaseOrderStatusLabel(pur);
+              const inTransit = isPurchaseInTransit(pur);
+              const isCancelled = orderStatus === 'cancelled';
+
               return (
               <div
                 key={pur.id}
@@ -727,16 +743,48 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {formatNairobiDate(pur.purchaseDate)} · {allocationLabel(pur.allocationMethod)}
+                      {formatNairobiDate(pur.purchaseDate)} · {sourceLabel} ·{' '}
+                      <span
+                        className={`font-semibold ${
+                          isCancelled
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : inTransit
+                              ? 'text-sky-700 dark:text-sky-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {orderStatusLabel}
+                      </span>{' '}
+                      · {allocationLabel(pur.allocationMethod)}
                       {pur.supplierReference ? ` · ${pur.supplierReference}` : ''}
                     </div>
                     <h3 className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
                       {pur.supplierName || 'Direct Supplier Purchase'}
                     </h3>
+                    {inTransit && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-sky-700 dark:text-sky-400">
+                        <span>
+                          In transit — FIFO batches are created when marked Arrived
+                          {pur.expectedArrivalDate
+                            ? ` (expected ${formatNairobiDate(pur.expectedArrivalDate)})`
+                            : ''}
+                          .
+                        </span>
+                        {onOpenOrders && (
+                          <button
+                            type="button"
+                            onClick={onOpenOrders}
+                            className="font-semibold underline"
+                          >
+                            Manage in Orders
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {paySummary.outstandingBalance > 0 && (
+                    {!isCancelled && paySummary.outstandingBalance > 0 && (
                       <button
                         type="button"
                         onClick={() => onPaySupplier(pur)}
@@ -746,18 +794,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </button>
                     )}
 
-                    <select
-                      value={paySummary.paymentStatus}
-                      aria-label="Update payment status"
-                      onChange={(e) =>
-                        void updatePurchasePaymentStatus(pur.id, e.target.value as PaymentStatus)
-                      }
-                      className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] px-2.5 py-1 text-xs font-semibold capitalize text-slate-800 dark:text-slate-200 focus:outline-none"
-                    >
-                      <option value="paid">Paid</option>
-                      <option value="partial">Partial</option>
-                      <option value="unpaid">Unpaid</option>
-                    </select>
+                    {isCancelled ? (
+                      <span className="min-h-[36px] inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Cancelled
+                      </span>
+                    ) : sourceType === 'local' && paySummary.outstandingBalance === 0 ? (
+                      <span className="min-h-[36px] inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        Paid
+                      </span>
+                    ) : (
+                      <select
+                        value={paySummary.paymentStatus}
+                        aria-label="Update payment status"
+                        onChange={(e) =>
+                          void updatePurchasePaymentStatus(pur.id, e.target.value as PaymentStatus)
+                        }
+                        className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] px-2.5 py-1 text-xs font-semibold capitalize text-slate-800 dark:text-slate-200 focus:outline-none"
+                      >
+                        <option value="paid">Paid</option>
+                        <option value="partial">Partial</option>
+                        <option value="unpaid">Unpaid</option>
+                      </select>
+                    )}
 
                     {confirmDeleteId === pur.id ? (
                       <div className="flex items-center gap-1.5">

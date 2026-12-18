@@ -5,6 +5,7 @@ import type {
   InventoryBatch,
   NavTab,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   Product,
   Sale,
   SalePayment,
@@ -12,7 +13,7 @@ import type {
   StockPurchase,
   SupplierPayment,
 } from '../types/business';
-import { getPurchasePaymentSummary } from './accounting';
+import { getPurchasePaymentSummary, isPurchaseOverdue } from './accounting';
 import { computeDashboardMetrics, isDateInRange, type ResolvedDateRange } from './dashboard';
 import { formatNairobiDate, getNairobiTodayDate } from './format';
 import { formatKsh } from './money';
@@ -155,7 +156,7 @@ export interface WeeklyTodoSuggestion {
   text: string;
   targetTab: NavTab;
   priority: number;
-  category: 'customer' | 'restock' | 'slow_stock' | 'supplier' | 'profit';
+  category: 'customer' | 'restock' | 'slow_stock' | 'supplier' | 'profit' | 'orders';
 }
 
 export interface WeeklySummaryReport {
@@ -305,6 +306,7 @@ export function computeWeeklySummaryReport(params: {
   stockAdjustments: StockAdjustment[];
   supplierPayments: SupplierPayment[];
   ownerCapital: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
   settings: AppSettings;
   todayOverride?: string;
 }): WeeklySummaryReport {
@@ -338,6 +340,8 @@ export function computeWeeklySummaryReport(params: {
     expenses: params.expenses,
     stockAdjustments: params.stockAdjustments,
     supplierPayments: params.supplierPayments,
+    purchases: params.purchases,
+    todayOverride: today,
   });
 
   const prevDash = computeDashboardMetrics({
@@ -350,6 +354,8 @@ export function computeWeeklySummaryReport(params: {
     expenses: params.expenses,
     stockAdjustments: params.stockAdjustments,
     supplierPayments: params.supplierPayments,
+    purchases: params.purchases,
+    todayOverride: today,
   });
 
   // Reuse Cash Flow report engine for exact Money Received / Money Spent / Net Cash Movement
@@ -379,6 +385,7 @@ export function computeWeeklySummaryReport(params: {
     stockAdjustments: params.stockAdjustments,
     supplierPayments: params.supplierPayments,
     ownerCapital: params.ownerCapital,
+    ownerWithdrawals: params.ownerWithdrawals,
     settings: params.settings,
     todayOverride: week.effectiveEndDate,
   });
@@ -395,6 +402,7 @@ export function computeWeeklySummaryReport(params: {
     stockAdjustments: params.stockAdjustments,
     supplierPayments: params.supplierPayments,
     ownerCapital: params.ownerCapital,
+    ownerWithdrawals: params.ownerWithdrawals,
     settings: params.settings,
     todayOverride: previousWeek.weekEnd,
   });
@@ -411,6 +419,7 @@ export function computeWeeklySummaryReport(params: {
     stockAdjustments: params.stockAdjustments,
     supplierPayments: params.supplierPayments,
     ownerCapital: params.ownerCapital,
+    ownerWithdrawals: params.ownerWithdrawals,
     settings: params.settings,
     todayOverride: today,
   });
@@ -432,6 +441,7 @@ export function computeWeeklySummaryReport(params: {
     stockAdjustments: params.stockAdjustments.filter((a) => a.adjustmentDate <= endCutoff),
     supplierPayments: params.supplierPayments.filter((sp) => sp.paymentDate <= endCutoff),
     ownerCapital: params.ownerCapital.filter((c) => c.entryDate <= endCutoff),
+    ownerWithdrawals: (params.ownerWithdrawals ?? []).filter((w) => w.entryDate <= endCutoff),
     settings: params.settings,
     todayOverride: endCutoff,
   });
@@ -443,8 +453,10 @@ export function computeWeeklySummaryReport(params: {
     .filter((c) => isDateInRange(c.entryDate, week.weekStart, week.effectiveEndDate))
     .reduce((sum, c) => sum + c.amount, 0);
 
-  const hasPurchasesInWeek = params.purchases.some((p) =>
-    isDateInRange(p.purchaseDate, week.weekStart, week.effectiveEndDate)
+  const hasPurchasesInWeek = params.purchases.some(
+    (p) =>
+      p.orderStatus !== 'cancelled' &&
+      isDateInRange(p.purchaseDate, week.weekStart, week.effectiveEndDate)
   );
   const hasExpensesInWeek = params.expenses.some(
     (e) => e.status === 'active' && isDateInRange(e.date, week.weekStart, week.effectiveEndDate)
@@ -776,6 +788,18 @@ export function computeWeeklySummaryReport(params: {
       targetTab: 'pricing',
       priority: 86,
       category: 'profit',
+    });
+  }
+
+  // 6. Overdue orders check
+  const overdueOrders = params.purchases.filter((p) => isPurchaseOverdue(p, today).isOverdue);
+  if (overdueOrders.length > 0) {
+    todoCandidates.push({
+      id: 'todo-overdue-orders',
+      text: `Follow up ${overdueOrders.length} overdue purchase order${overdueOrders.length === 1 ? '' : 's'} (7+ days past expected arrival)`,
+      targetTab: 'orders',
+      priority: 92,
+      category: 'orders',
     });
   }
 

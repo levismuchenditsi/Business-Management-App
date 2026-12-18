@@ -63,6 +63,7 @@ interface SettingsViewProps {
   expensesCount: number;
   supplierPaymentsCount: number;
   ownerCapitalEntries: OwnerCapitalEntry[];
+  ownerWithdrawalsCount?: number;
   demoRecordsCount: number;
   onLockNow?: () => void;
 }
@@ -79,11 +80,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   expensesCount,
   supplierPaymentsCount,
   ownerCapitalEntries,
+  ownerWithdrawalsCount = 0,
   demoRecordsCount,
   onLockNow,
 }) => {
   const [businessName, setBusinessName] = useState(settings.businessName);
   const [defaultMarkup, setDefaultMarkup] = useState(String(settings.defaultMarkupPct));
+  const [importSeaLeadDays, setImportSeaLeadDays] = useState(
+    String(settings.importSeaLeadDays ?? 45)
+  );
+  const [importAirLeadDays, setImportAirLeadDays] = useState(
+    String(settings.importAirLeadDays ?? 14)
+  );
+  const [importSafetyBufferDays, setImportSafetyBufferDays] = useState(
+    String(settings.importSafetyBufferDays ?? 14)
+  );
+  const [localSafetyBufferDays, setLocalSafetyBufferDays] = useState(
+    String(settings.localSafetyBufferDays ?? 3)
+  );
   const [profileSaved, setProfileSaved] = useState(false);
 
   const [restorePreview, setRestorePreview] = useState<BackupPreviewSummary | null>(null);
@@ -152,9 +166,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanSea = Math.max(1, parseWholeInt(importSeaLeadDays, 45));
+    const cleanAir = Math.max(1, parseWholeInt(importAirLeadDays, 14));
+    const cleanImportBuf = Math.max(0, parseWholeInt(importSafetyBufferDays, 14));
+    const cleanLocalBuf = Math.max(0, parseWholeInt(localSafetyBufferDays, 3));
+    setImportSeaLeadDays(String(cleanSea));
+    setImportAirLeadDays(String(cleanAir));
+    setImportSafetyBufferDays(String(cleanImportBuf));
+    setLocalSafetyBufferDays(String(cleanLocalBuf));
     await updateAppSettings({
       businessName: businessName.trim() || 'My Business Manager',
       defaultMarkupPct: parseWholeInt(defaultMarkup, 0),
+      importSeaLeadDays: cleanSea,
+      importAirLeadDays: cleanAir,
+      importSafetyBufferDays: cleanImportBuf,
+      localSafetyBufferDays: cleanLocalBuf,
     });
     setProfileSaved(true);
     setTimeout(() => setProfileSaved(false), 2500);
@@ -226,6 +252,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
       setSlowMoverDays(String(restorePreview.payload.data.settings[0]?.slowMoverDays ?? 30));
       setDeadStockDays(String(restorePreview.payload.data.settings[0]?.deadStockDays ?? 60));
+      setImportSeaLeadDays(
+        String(restorePreview.payload.data.settings[0]?.importSeaLeadDays ?? 45)
+      );
+      setImportAirLeadDays(
+        String(restorePreview.payload.data.settings[0]?.importAirLeadDays ?? 14)
+      );
+      setImportSafetyBufferDays(
+        String(restorePreview.payload.data.settings[0]?.importSafetyBufferDays ?? 14)
+      );
+      setLocalSafetyBufferDays(
+        String(restorePreview.payload.data.settings[0]?.localSafetyBufferDays ?? 3)
+      );
       setBackupMessage({
         type: 'success',
         text: `Restored ${restorePreview.productsCount} products, ${restorePreview.purchasesCount} purchases, ${restorePreview.batchesCount} batches, ${restorePreview.salesCount} sales, ${restorePreview.returnsCount} returns, ${restorePreview.adjustmentsCount} adjustments, ${restorePreview.expensesCount} expenses, and ${restorePreview.ownerCapitalCount} capital entries.`,
@@ -685,6 +723,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Import Lead Days (Sea)
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  step={1}
+                  value={importSeaLeadDays}
+                  onChange={(e) => setImportSeaLeadDays(e.target.value.replace(/[^0-9]/g, ''))}
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Import Lead Days (Air)
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  step={1}
+                  value={importAirLeadDays}
+                  onChange={(e) => setImportAirLeadDays(e.target.value.replace(/[^0-9]/g, ''))}
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Safety Buffer — Imports (days)
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step={1}
+                  value={importSafetyBufferDays}
+                  onChange={(e) =>
+                    setImportSafetyBufferDays(e.target.value.replace(/[^0-9]/g, ''))
+                  }
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Safety Buffer — Local (days)
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step={1}
+                  value={localSafetyBufferDays}
+                  onChange={(e) =>
+                    setLocalSafetyBufferDays(e.target.value.replace(/[^0-9]/g, ''))
+                  }
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-3 pt-1">
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 Currency: KSh · Timezone: Africa/Nairobi
@@ -711,7 +815,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {productsCount} products · {purchasesCount} purchases · {batchesCount} batches ·{' '}
                 {salesCount} sales · {returnsCount} returns · {adjustmentsCount} adjustments ·{' '}
                 {expensesCount} expenses · {supplierPaymentsCount} supplier pmts ·{' '}
-                {ownerCapitalEntries.length} capital entries
+                {ownerCapitalEntries.length} capital entries · {ownerWithdrawalsCount} owner withdrawals
               </p>
             </div>
           </div>
@@ -823,9 +927,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 adjustments, <strong className="font-mono">{restorePreview.expensesCount}</strong>{' '}
                 expenses,{' '}
                 <strong className="font-mono">{restorePreview.supplierPaymentsCount}</strong>{' '}
-                supplier payments, and{' '}
+                supplier payments,{' '}
                 <strong className="font-mono">{restorePreview.ownerCapitalCount}</strong> owner
-                capital entries.
+                capital entries, and{' '}
+                <strong className="font-mono">{restorePreview.ownerWithdrawalsCount}</strong> owner
+                withdrawals.
               </p>
               <p className="text-xs text-amber-900 dark:text-amber-200">
                 Media included:{' '}

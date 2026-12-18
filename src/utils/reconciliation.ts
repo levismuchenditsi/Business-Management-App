@@ -10,6 +10,7 @@ import type {
   StockMovementEntry,
   StockPurchase,
 } from '../types/business';
+import { getPurchaseEffectiveStockDate, isPurchaseStockArrived } from './accounting';
 import { computeMarginPct, computeSuggestedPrice } from './money';
 
 /**
@@ -141,6 +142,7 @@ export function buildProductReconciliation(
   return products.map((product) => {
     let purchasedQty = 0;
     for (const pur of purchases) {
+      if (!isPurchaseStockArrived(pur)) continue;
       for (const item of pur.items) {
         if (item.productId === product.id) purchasedQty += item.quantity;
       }
@@ -231,12 +233,15 @@ export function buildProductMovementHistory(
   const events: Array<Omit<StockMovementEntry, 'runningBalance'>> = [];
 
   for (const pur of purchases) {
+    if (!isPurchaseStockArrived(pur)) continue;
+    const stockDate = getPurchaseEffectiveStockDate(pur);
+    const stockDateTime = pur.arrivedAt || pur.createdAt;
     for (const item of pur.items) {
       if (item.productId !== productId) continue;
       events.push({
         id: `pur-${pur.id}-${item.productId}`,
-        dateTime: pur.createdAt,
-        date: pur.purchaseDate,
+        dateTime: stockDateTime,
+        date: stockDate,
         type: 'Purchase',
         reference: pur.supplierReference || pur.supplierName || 'Purchase',
         quantityDelta: item.quantity,

@@ -2,11 +2,16 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import type {
   AllocationMethod,
+  AppSettings,
   PaymentStatus,
   Product,
+  PurchaseOrderStatus,
+  PurchaseSourceType,
   SalePaymentMethod,
+  StockPurchase,
 } from '../types/business';
 import { recordStockPurchase } from '../db/database';
+import { getPurchaseSourceType } from '../utils/accounting';
 import { getNairobiTodayDate } from '../utils/format';
 import {
   allocatePurchaseCosts,
@@ -15,10 +20,13 @@ import {
   parseWholeInt,
   parseWholeKsh,
 } from '../utils/money';
+import { addDaysYmd } from '../utils/performance';
 
 interface StockPurchaseModalProps {
   open: boolean;
   products: Product[];
+  purchases?: StockPurchase[];
+  settings?: AppSettings;
   preselectedProductId?: string | null;
   onClose: () => void;
   onOpenAddProduct: () => void;
@@ -37,12 +45,25 @@ interface DraftLine {
 export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
   open,
   products,
+  purchases = [],
+  settings,
   preselectedProductId,
   onClose,
   onOpenAddProduct,
   onSaved,
 }) => {
+  const seaLeadDays = Math.max(1, settings?.importSeaLeadDays ?? 45);
+  const airLeadDays = Math.max(1, settings?.importAirLeadDays ?? 14);
+
+  const [sourceType, setSourceType] = useState<PurchaseSourceType>('local');
+  const [orderStatus, setOrderStatus] = useState<PurchaseOrderStatus>('received');
+  const [sourceManuallySelected, setSourceManuallySelected] = useState(false);
+
   const [purchaseDate, setPurchaseDate] = useState(getNairobiTodayDate());
+  const [expectedArrivalDate, setExpectedArrivalDate] = useState('');
+  const [expectedManuallyEdited, setExpectedManuallyEdited] = useState(false);
+  const [arrivalDate, setArrivalDate] = useState(getNairobiTodayDate());
+
   const [supplierName, setSupplierName] = useState('');
   const [supplierReference, setSupplierReference] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('paid');
@@ -57,14 +78,71 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const productMap = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) map.set(p.id, p);
+    return map;
+  }, [products]);
+
+  const sortedPurchasesNewestFirst = useMemo(
+    () =>
+      [...purchases].sort((a, b) =>
+        b.createdAt !== a.createdAt
+          ? b.createdAt.localeCompare(a.createdAt)
+          : b.purchaseDate.localeCompare(a.purchaseDate)
+      ),
+    [purchases]
+  );
+
+  const resolveDefaultSourceType = (sup: string, prodId?: string): PurchaseSourceType => {
+    const cleanSup = sup.trim().toLowerCase();
+    if (cleanSup) {
+      const lastForSupplier = sortedPurchasesNewestFirst.find(
+        (p) => p.supplierName.trim().toLowerCase() === cleanSup
+      );
+      if (lastForSupplier) {
+        return getPurchaseSourceType(lastForSupplier);
+      }
+    }
+    const prod = prodId ? productMap.get(prodId) : undefined;
+    return prod?.defaultSourceType ?? 'local';
+  };
+
+  const getDefaultExpectedDate = (baseDate: string, src: PurchaseSourceType): string => {
+    if (src === 'import_sea') return addDaysYmd(baseDate, seaLeadDays);
+    if (src === 'import_air') return addDaysYmd(baseDate, airLeadDays);
+    return addDaysYmd(baseDate, 3);
+  };
+
+  const applySourceTypeDefaults = (
+    nextSource: PurchaseSourceType,
+    baseDate: string,
+    manualFlag: boolean
+  ) => {
+    setSourceType(nextSource);
+    setSourceManuallySelected(manualFlag);
+    setExpectedManuallyEdited(false);
+    setExpectedArrivalDate(getDefaultExpectedDate(baseDate, nextSource));
+    if (nextSource === 'local') {
+      setOrderStatus('received');
+      setPaymentStatus('paid');
+      setAmountPaidNow('0');
+    } else {
+      setOrderStatus('ordered');
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setPurchaseDate(getNairobiTodayDate());
+    const today = getNairobiTodayDate();
+    setPurchaseDate(today);
+    setArrivalDate(today);
+
     const defaultProduct =
       products.find((p) => p.id === preselectedProductId) ?? products[0] ?? null;
-
-    setSupplierName(defaultProduct?.supplier ?? '');
+    const initSupplier = defaultProduct?.supplier ?? '';
+    setSupplierName(initSupplier);
     setSupplierReference('');
     setPaymentStatus('paid');
     setAmountPaidNow('0');
@@ -88,13 +166,11 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
           ]
         : []
     );
-  }, [open, preselectedProductId, products]);
 
-  const productMap = useMemo(() => {
-    const map = new Map<string, Product>();
-    for (const p of products) map.set(p.id, p);
-    return map;
-  }, [products]);
+    const initialSource = resolveDefaultSourceType(initSupplier, defaultProduct?.id);
+    applySourceTypeDefaults(initialSource, today, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, preselectedProductId, products]);
 
   const previewAllocations = useMemo(() => {
     const validLines = lines
@@ -136,6 +212,26 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
 
   if (!open) return null;
 
+  const isLocal = sourceType === 'local';
+  const isImmediateStock = orderStatus === 'received' || orderStatus === 'arrived';
+
+  const handleSupplierChange = (nextSup: string) => {
+    setSupplierName(nextSup);
+    if (!sourceManuallySelected) {
+      const autoSource = resolveDefaultSourceType(nextSup, lines[0]?.productId);
+      if (autoSource !== sourceType) {
+        applySourceTypeDefaults(autoSource, purchaseDate, false);
+      }
+    }
+  };
+
+  const handlePurchaseDateChange = (nextDate: string) => {
+    setPurchaseDate(nextDate);
+    if (!expectedManuallyEdited && nextDate) {
+      setExpectedArrivalDate(getDefaultExpectedDate(nextDate, sourceType));
+    }
+  };
+
   const addLine = () => {
     const firstProd = products[0];
     if (!firstProd) return;
@@ -156,8 +252,14 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
     setLines((prev) => prev.filter((l) => l.key !== key));
   };
 
-  const updateLine = (key: string, patch: Partial<DraftLine>) => {
+  const updateLine = (key: string, patch: Partial<DraftLine>, lineIndex: number) => {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+    if (lineIndex === 0 && patch.productId && !sourceManuallySelected) {
+      const autoSource = resolveDefaultSourceType(supplierName, patch.productId);
+      if (autoSource !== sourceType) {
+        applySourceTypeDefaults(autoSource, purchaseDate, false);
+      }
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -186,6 +288,11 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
       }
     }
 
+    if (!isLocal && orderStatus === 'arrived' && arrivalDate && arrivalDate < purchaseDate) {
+      setError('Arrival date cannot be earlier than the order date.');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
@@ -206,12 +313,31 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
         };
       });
 
+      const effectiveOrderStatus: PurchaseOrderStatus = isLocal
+        ? orderStatus === 'ordered'
+          ? 'ordered'
+          : 'received'
+        : orderStatus === 'shipped' || orderStatus === 'arrived'
+          ? orderStatus
+          : 'ordered';
+
       await recordStockPurchase({
-        purchaseDate,
+        purchaseDate: isLocal && effectiveOrderStatus === 'received' ? purchaseDate : purchaseDate,
+        sourceType,
+        orderStatus: effectiveOrderStatus,
+        expectedArrivalDate:
+          !isLocal || effectiveOrderStatus === 'ordered' ? expectedArrivalDate || undefined : undefined,
+        arrivalDate:
+          effectiveOrderStatus === 'arrived'
+            ? arrivalDate || getNairobiTodayDate()
+            : effectiveOrderStatus === 'received'
+              ? purchaseDate
+              : undefined,
         supplierName,
         supplierReference,
-        paymentStatus,
-        amountPaidNow: paymentStatus === 'partial' ? parseWholeKsh(amountPaidNow) : undefined,
+        paymentStatus: isLocal ? 'paid' : paymentStatus,
+        amountPaidNow:
+          !isLocal && paymentStatus === 'partial' ? parseWholeKsh(amountPaidNow) : undefined,
         paymentMethod,
         shippingTotal: parseWholeKsh(shippingTotal),
         otherCostsTotal: parseWholeKsh(otherCostsTotal),
@@ -243,10 +369,12 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
         <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-              Record Stock Purchase
+              {isImmediateStock ? 'Record Stock Purchase' : 'Record Purchase Order'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Creates a FIFO inventory batch per product line
+              {isImmediateStock
+                ? 'Creates a FIFO inventory batch per product line immediately'
+                : 'Tracks order in transit — stock & FIFO batches are created only when marked arrived'}
             </p>
           </div>
           <button
@@ -283,73 +411,122 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
               </div>
             )}
 
-            {/* Purchase Details */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Purchase Date (EAT)
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={purchaseDate}
-                  onChange={(e) => setPurchaseDate(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
-                />
+            {/* Source Type Selector */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Source Type
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'local', label: 'Local (KSh)' },
+                    { id: 'import_sea', label: 'Import — Sea' },
+                    { id: 'import_air', label: 'Import — Air' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => applySourceTypeDefaults(opt.id, purchaseDate, true)}
+                    className={`min-h-[42px] rounded-xl border px-2 text-xs font-semibold transition whitespace-nowrap ${
+                      sourceType === opt.id
+                        ? 'border-[#0B1528] bg-[#0B1528] text-white dark:border-emerald-500 dark:bg-emerald-600'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
+            </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Payment Status
-                </label>
-                <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 dark:bg-[#0B1528] p-1">
-                  {(['paid', 'partial', 'unpaid'] as PaymentStatus[]).map((status) => (
-                    <button
-                      key={status}
-                      type="button"
-                      onClick={() => setPaymentStatus(status)}
-                      className={`min-h-[36px] rounded-lg text-xs font-semibold capitalize transition ${
-                        paymentStatus === status
-                          ? 'bg-white dark:bg-[#111E36] text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {status}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Supplier Name
-                </label>
-                <input
-                  type="text"
-                  value={supplierName}
-                  onChange={(e) => setSupplierName(e.target.value)}
-                  placeholder="e.g. Kamukunji Wholesalers"
-                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Supplier Reference / Receipt
-                </label>
-                <input
-                  type="text"
-                  value={supplierReference}
-                  onChange={(e) => setSupplierReference(e.target.value)}
-                  placeholder="e.g. INV-2041 or M-Pesa Ref"
-                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-
-              {paymentStatus !== 'unpaid' && (
+            {/* Fields conditioned by Source Type */}
+            {isLocal ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Payment Method
+                    Order Status
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 dark:bg-[#0B1528] p-1">
+                    {[
+                      { id: 'received' as const, label: 'Received' },
+                      { id: 'ordered' as const, label: 'Ordered' },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setOrderStatus(st.id)}
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold transition ${
+                          orderStatus === st.id
+                            ? 'bg-white dark:bg-[#111E36] text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    {orderStatus === 'ordered' ? 'Order Date (EAT)' : 'Purchase Date (EAT)'}
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={purchaseDate}
+                    onChange={(e) => handlePurchaseDateChange(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                {orderStatus === 'ordered' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Expected Arrival Date
+                    </label>
+                    <input
+                      type="date"
+                      value={expectedArrivalDate}
+                      onChange={(e) => {
+                        setExpectedManuallyEdited(true);
+                        setExpectedArrivalDate(e.target.value);
+                      }}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Supplier Name
+                  </label>
+                  <input
+                    type="text"
+                    value={supplierName}
+                    onChange={(e) => handleSupplierChange(e.target.value)}
+                    placeholder="e.g. Kamukunji Wholesalers"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Supplier Reference / Receipt
+                  </label>
+                  <input
+                    type="text"
+                    value={supplierReference}
+                    onChange={(e) => setSupplierReference(e.target.value)}
+                    placeholder="e.g. INV-2041 or M-Pesa Ref"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Payment Method (Paid on the spot)
                   </label>
                   <select
                     value={paymentMethod}
@@ -362,26 +539,172 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                     <option value="Other">Other</option>
                   </select>
                 </div>
-              )}
-
-              {paymentStatus === 'partial' && (
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Amount Paid Now (whole KSh)
+                    Import Order Status
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 dark:bg-[#0B1528] p-1">
+                    {[
+                      { id: 'ordered' as const, label: 'Ordered' },
+                      { id: 'shipped' as const, label: 'Shipped' },
+                      { id: 'arrived' as const, label: 'Arrived' },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setOrderStatus(st.id)}
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold transition ${
+                          orderStatus === st.id
+                            ? 'bg-white dark:bg-[#111E36] text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Order Date (EAT)
                   </label>
                   <input
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={totals.totalLanded}
-                    step={1}
-                    value={amountPaidNow}
-                    onChange={(e) => setAmountPaidNow(e.target.value.replace(/[^0-9]/g, ''))}
-                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                    type="date"
+                    required
+                    value={purchaseDate}
+                    onChange={(e) => handlePurchaseDateChange(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
-              )}
-            </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Expected Arrival ({sourceType === 'import_sea' ? `+${seaLeadDays}d sea` : `+${airLeadDays}d air`})
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={expectedArrivalDate}
+                    onChange={(e) => {
+                      setExpectedManuallyEdited(true);
+                      setExpectedArrivalDate(e.target.value);
+                    }}
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                {orderStatus === 'arrived' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Arrival Date (EAT)
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={arrivalDate}
+                      onChange={(e) => setArrivalDate(e.target.value)}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Supplier Name
+                  </label>
+                  <input
+                    type="text"
+                    value={supplierName}
+                    onChange={(e) => handleSupplierChange(e.target.value)}
+                    placeholder="e.g. Guangzhou Sourcing Ltd"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Supplier Reference / Waybill
+                  </label>
+                  <input
+                    type="text"
+                    value={supplierReference}
+                    onChange={(e) => setSupplierReference(e.target.value)}
+                    placeholder="e.g. PO-882 / AWB-441"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Payment Status
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 dark:bg-[#0B1528] p-1">
+                    {(['paid', 'partial', 'unpaid'] as PaymentStatus[]).map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        onClick={() => setPaymentStatus(status)}
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold capitalize transition ${
+                          paymentStatus === status
+                            ? 'bg-white dark:bg-[#111E36] text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {status}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {paymentStatus !== 'unpaid' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Payment Method
+                    </label>
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value as SalePaymentMethod)}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                    >
+                      <option value="Cash">Cash</option>
+                      <option value="M-Pesa">M-Pesa</option>
+                      <option value="Bank transfer">Bank transfer</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                )}
+
+                {paymentStatus === 'partial' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Amount Paid Now (whole KSh)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={totals.totalLanded}
+                      step={1}
+                      value={amountPaidNow}
+                      onChange={(e) => setAmountPaidNow(e.target.value.replace(/[^0-9]/g, ''))}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!isImmediateStock && (
+              <div className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50 dark:bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-900 dark:text-sky-200 leading-relaxed">
+                Stock does <strong>not</strong> increase yet. Batches are created when you mark this
+                order as <strong>Arrived</strong> on the Orders screen. Any amount paid now shows
+                as <strong>Cash tied up in transit</strong> (not inventory value or expense).
+              </div>
+            )}
 
             {/* Shipping Allocation Method */}
             <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
@@ -476,7 +799,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
             <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Products in Purchase ({lines.length})
+                  Products in {isImmediateStock ? 'Purchase' : 'Order'} ({lines.length})
                 </span>
                 <button
                   type="button"
@@ -505,7 +828,9 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                       <div className="flex items-center gap-2">
                         <select
                           value={line.productId}
-                          onChange={(e) => updateLine(line.key, { productId: e.target.value })}
+                          onChange={(e) =>
+                            updateLine(line.key, { productId: e.target.value }, idx)
+                          }
                           className="flex-1 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 text-sm font-medium text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
                         >
                           {products.map((p) => (
@@ -539,9 +864,13 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                             required
                             value={line.quantity}
                             onChange={(e) =>
-                              updateLine(line.key, {
-                                quantity: e.target.value.replace(/[^0-9]/g, ''),
-                              })
+                              updateLine(
+                                line.key,
+                                {
+                                  quantity: e.target.value.replace(/[^0-9]/g, ''),
+                                },
+                                idx
+                              )
                             }
                             className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
                           />
@@ -560,9 +889,13 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                             placeholder="1000"
                             value={line.unitPurchaseCost}
                             onChange={(e) =>
-                              updateLine(line.key, {
-                                unitPurchaseCost: e.target.value.replace(/[^0-9]/g, ''),
-                              })
+                              updateLine(
+                                line.key,
+                                {
+                                  unitPurchaseCost: e.target.value.replace(/[^0-9]/g, ''),
+                                },
+                                idx
+                              )
                             }
                             className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
                           />
@@ -582,9 +915,13 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                               step={1}
                               value={line.manualShipping}
                               onChange={(e) =>
-                                updateLine(line.key, {
-                                  manualShipping: e.target.value.replace(/[^0-9]/g, ''),
-                                })
+                                updateLine(
+                                  line.key,
+                                  {
+                                    manualShipping: e.target.value.replace(/[^0-9]/g, ''),
+                                  },
+                                  idx
+                                )
                               }
                               className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
                             />
@@ -600,9 +937,13 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                               step={1}
                               value={line.manualOther}
                               onChange={(e) =>
-                                updateLine(line.key, {
-                                  manualOther: e.target.value.replace(/[^0-9]/g, ''),
-                                })
+                                updateLine(
+                                  line.key,
+                                  {
+                                    manualOther: e.target.value.replace(/[^0-9]/g, ''),
+                                  },
+                                  idx
+                                )
                               }
                               className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
                             />
@@ -634,13 +975,13 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
             {/* Notes */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Purchase Notes (Optional)
+                {isLocal ? 'Purchase Notes (Optional)' : 'Order / Clearing Notes (Optional)'}
               </label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Transport details, courier name, or batch notes"
+                placeholder="Transport details, clearing agent, courier name, or batch notes"
                 className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
               />
             </div>
@@ -664,7 +1005,9 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between border-t border-white/15 pt-2 text-sm font-semibold">
-                <span>Total Landed Batch Cost</span>
+                <span>
+                  {isImmediateStock ? 'Total Landed Batch Cost' : 'Total Order Landed Value'}
+                </span>
                 <span className="font-mono tabular-nums text-emerald-400">
                   {formatKsh(totals.totalLanded)}
                 </span>
@@ -684,7 +1027,11 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                 disabled={saving}
                 className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
               >
-                {saving ? 'Saving Batch...' : 'Save Stock Purchase'}
+                {saving
+                  ? 'Saving...'
+                  : isImmediateStock
+                    ? 'Save Stock Purchase'
+                    : 'Save Purchase Order'}
               </button>
             </div>
           </form>

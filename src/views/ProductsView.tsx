@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { InventoryBatch, Product } from '../types/business';
 import { deleteProduct } from '../db/database';
+import { getPurchaseSourceLabel } from '../utils/accounting';
 import { computeSuggestedPrice, formatKsh } from '../utils/money';
 
 interface ProductsViewProps {
@@ -261,7 +262,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </div>
 
                     <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
-                      <span className="font-mono">{product.sku}</span> · {product.category}
+                      <span className="font-mono">{product.sku}</span> · {product.category} ·{' '}
+                      {getPurchaseSourceLabel(product.defaultSourceType ?? 'local')}
                       {product.supplier ? ` · ${product.supplier}` : ''}
                     </div>
 

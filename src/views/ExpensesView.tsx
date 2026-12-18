@@ -23,7 +23,14 @@ import type {
   SupplierPayment,
 } from '../types/business';
 import { reverseAndDeleteExpense } from '../db/database';
-import { computeProfitSummary, getPurchasePaymentSummary } from '../utils/accounting';
+import {
+  computeProfitSummary,
+  getPurchaseOrderStatus,
+  getPurchaseOrderStatusLabel,
+  getPurchasePaymentSummary,
+  getPurchaseSourceLabel,
+  getPurchaseSourceType,
+} from '../utils/accounting';
 import { isDateInRange } from '../utils/dashboard';
 import { formatNairobiDate, formatNairobiDateTime } from '../utils/format';
 import { formatKsh } from '../utils/money';
@@ -113,7 +120,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   }, [sales, customerReturns, expenses, stockAdjustments, effectiveRange]);
 
   const purchaseRows = useMemo(() => {
-    return [...purchases]
+    return purchases
+      .filter((pur) => getPurchaseOrderStatus(pur) !== 'cancelled')
       .map((pur) => ({
         purchase: pur,
         summary: getPurchasePaymentSummary(pur, supplierPayments),
@@ -687,7 +695,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {formatNairobiDate(purchase.purchaseDate)}
+                      {formatNairobiDate(purchase.purchaseDate)} ·{' '}
+                      {getPurchaseSourceLabel(getPurchaseSourceType(purchase))} (
+                      {getPurchaseOrderStatusLabel(purchase)})
                       {purchase.supplierReference ? ` · ${purchase.supplierReference}` : ''} ·{' '}
                       <span
                         className={`font-semibold capitalize ${

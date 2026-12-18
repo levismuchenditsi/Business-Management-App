@@ -6,7 +6,9 @@ import type {
   InventoryBatch,
   NavTab,
   OwnerCapitalEntry,
+  OwnerWithdrawalEntry,
   Product,
+  PurchaseSourceType,
   Sale,
   SalePayment,
   SaleReversal,
@@ -15,9 +17,20 @@ import type {
   StockPurchase,
   SupplierPayment,
 } from '../types/business';
-import { computeProfitSummary, getPurchasePaymentSummary } from './accounting';
+import {
+  computeCashTiedUpInTransit,
+  computeProfitSummary,
+  getPurchaseEffectiveStockDate,
+  getPurchaseOrderStatus,
+  getPurchasePaymentSummary,
+  getPurchaseSourceLabel,
+  getPurchaseSourceType,
+  isPurchaseInTransit,
+  isPurchaseOverdue,
+  isPurchaseStockArrived,
+} from './accounting';
 import { isDateInRange, type ResolvedDateRange } from './dashboard';
-import { getNairobiTodayDate } from './format';
+import { formatNairobiDate, getNairobiTodayDate } from './format';
 import { computeMarginPct, computeSuggestedPrice } from './money';
 import { getReturnableStateForSale, getSaleNetMetrics } from './reconciliation';
 
@@ -63,6 +76,7 @@ export interface BusinessDataset {
   expenseReversals: ExpenseReversal[];
   supplierPayments: SupplierPayment[];
   ownerCapital: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
 }
 
 export function filterBusinessDataForDemoMode(
@@ -97,6 +111,7 @@ export function filterBusinessDataForDemoMode(
       (sp) => !sp.isDemo && purchaseIds.has(sp.purchaseId)
     ),
     ownerCapital: data.ownerCapital.filter((cap) => !cap.isDemo),
+    ownerWithdrawals: (data.ownerWithdrawals ?? []).filter((w) => !w.isDemo),
   };
 }
 
@@ -145,6 +160,93 @@ export interface StockVelocityRow {
   status: StockPaceStatus;
   latestLandedCost: number; // integer KSh
   suggestedPrice: number; // integer KSh
+  unitsInTransit: number;
+  salesHistoryDays: number;
+  hasEnoughSalesHistory: boolean;
+  daysOfStockLeftWithTransit: number | null;
+}
+
+export interface SourceLeadTimeInfo {
+  sourceType: PurchaseSourceType;
+  label: string;
+  leadTimeDays: number;
+  safetyBufferDays: number;
+  sampleCount: number;
+  sampleDays: number[];
+  isDefault: boolean;
+}
+
+export interface ProductSourceReorderOption {
+  sourceType: PurchaseSourceType;
+  sourceLabel: string;
+  leadTimeDays: number;
+  safetyBufferDays: number;
+  leadTimeIsDefault: boolean;
+  lastBatchDate: string | null;
+  lastLandedCostPerUnit: number;
+  reorderDate: string | null;
+  isReorderOverdue: boolean;
+  isReorderDueSoon: boolean;
+  rawSuggestedQty: number;
+  suggestedQty: number;
+  wasCappedBySafeToReinvest: boolean;
+  estimatedCost: number;
+}
+
+export interface ProductSourceCostComparison {
+  cheapestSourceType: PurchaseSourceType;
+  cheapestSourceLabel: string;
+  cheapestLandedCost: number;
+  mostExpensiveSourceType: PurchaseSourceType;
+  mostExpensiveSourceLabel: string;
+  mostExpensiveLandedCost: number;
+  costDifferencePerUnit: number;
+  summaryLabel: string;
+}
+
+export interface ProductReorderSuggestion {
+  productId: string;
+  productName: string;
+  sku: string;
+  currentStock: number;
+  unitsInTransit: number;
+  effectiveStock: number;
+  salesHistoryDays: number;
+  hasEnoughSalesHistory: boolean;
+  recent30dUnitsSold: number;
+  avgDailySales30d: number;
+  daysOfStockLeft: number | null;
+  stockOutDays: number;
+  isCurrentlyOutOfStock: boolean;
+  stockOutAlertText: string | null;
+  primarySourceType: PurchaseSourceType;
+  primaryReorderAlertText: string | null;
+  sourceOptions: ProductSourceReorderOption[];
+  multiSourceComparison: ProductSourceCostComparison | null;
+}
+
+export interface BatchCostTrendPoint {
+  batchId: string;
+  purchaseDate: string;
+  sourceType: PurchaseSourceType;
+  sourceLabel: string;
+  initialQty: number;
+  landedCostPerUnit: number;
+  pctChangeFromPrev: number | null;
+  diffFromPrev: number | null;
+}
+
+export type CostTrendDirection = 'rising' | 'falling' | 'steady' | 'single' | 'none';
+
+export interface ProductCostTrendRow {
+  productId: string;
+  productName: string;
+  sku: string;
+  batches: BatchCostTrendPoint[];
+  latestLandedCost: number;
+  latestPctChangeFromPrev: number | null;
+  overallPctChangeAcrossWindow: number | null;
+  direction: CostTrendDirection;
 }
 
 export interface CapitalTiedUpSummary {
@@ -169,6 +271,7 @@ export interface CapitalTiedUpSummary {
 
 export interface InvestmentRecoverySummary {
   totalInvestedCapital: number; // integer KSh
+  totalOwnerWithdrawals: number; // integer KSh (reduces cash on hand only, not an expense)
   moneyIHave: number; // integer KSh (= cashOnHand, real money only)
   cumulativeNetProfit: number; // integer KSh
   recoveredAmount: number; // integer KSh
@@ -178,6 +281,7 @@ export interface InvestmentRecoverySummary {
   recoveryPct: number; // 0..100
   customersStillOwe: number; // integer KSh (NOT in hand yet)
   stockOnShelvesCost: number; // integer KSh (NOT in hand yet)
+  cashTiedUpInTransit: number; // integer KSh (NOT in hand yet)
   youStillOweSuppliers: number; // integer KSh (NOT in hand yet)
   referenceWindowLabel: string;
   referenceNetMarginPct: number;
@@ -236,8 +340,11 @@ export interface SafeToReinvestSummary {
   operatingExpensesPaid: number;
   customerRefundsOut: number;
   otherExpensesPaid: number;
+  ownerWithdrawalsOut: number;
   totalCashOut: number;
   cashOnHand: number;
+  cashTiedUpInTransit: number;
+  inTransitOrdersCount: number;
   unpaidSupplierBalances: number;
   avgMonthlyOperatingExpenses: number;
   monthsWithOperatingExpenses: number;
@@ -260,6 +367,7 @@ export interface PerformanceAlert {
   message: string;
   actionLabel: string;
   targetTab: NavTab;
+  productId?: string;
 }
 
 export interface BusinessPerformanceReport {
@@ -267,6 +375,8 @@ export interface BusinessPerformanceReport {
   today: string;
   slowMoverDays: number;
   deadStockDays: number;
+  importSafetyBufferDays: number;
+  localSafetyBufferDays: number;
   topEarners: TopEarnerRow[];
   topEarnersInsight: string;
   stockVelocity: StockVelocityRow[];
@@ -274,6 +384,9 @@ export interface BusinessPerformanceReport {
   investmentRecovery: InvestmentRecoverySummary;
   monthlyProfitLoss: MonthlyProfitLossSummary;
   safeToReinvest: SafeToReinvestSummary;
+  leadTimesBySource: Record<PurchaseSourceType, SourceLeadTimeInfo>;
+  reorderSuggestions: ProductReorderSuggestion[];
+  costTrends: ProductCostTrendRow[];
   alerts: PerformanceAlert[];
 }
 
@@ -293,6 +406,7 @@ export function computeBusinessPerformanceReport(params: {
   stockAdjustments: StockAdjustment[];
   supplierPayments: SupplierPayment[];
   ownerCapital: OwnerCapitalEntry[];
+  ownerWithdrawals?: OwnerWithdrawalEntry[];
   settings: AppSettings;
   todayOverride?: string;
 }): BusinessPerformanceReport {
@@ -301,6 +415,8 @@ export function computeBusinessPerformanceReport(params: {
   const deadStockDays = Math.max(slowMoverDays + 1, params.settings.deadStockDays ?? 60);
   const reserveExpenseMonths = Math.max(0, params.settings.reserveExpenseMonths ?? 1);
   const reserveExtraAmount = Math.max(0, params.settings.reserveExtraAmount ?? 0);
+  const importSafetyBufferDays = Math.max(0, params.settings.importSafetyBufferDays ?? 14);
+  const localSafetyBufferDays = Math.max(0, params.settings.localSafetyBufferDays ?? 3);
 
   const activeSales = params.sales.filter((s) => s.status === 'active');
   const activeSaleIds = new Set(activeSales.map((s) => s.id));
@@ -502,11 +618,27 @@ export function computeBusinessPerformanceReport(params: {
     }
   }
 
-  // Net units sold per product by date
+  // Units in transit per product (Ordered or Shipped purchases)
+  const unitsInTransitByProd = new Map<string, number>();
+  const purchaseById = new Map<string, StockPurchase>();
+  for (const pur of params.purchases) {
+    purchaseById.set(pur.id, pur);
+    if (!isPurchaseInTransit(pur)) continue;
+    for (const item of pur.items) {
+      unitsInTransitByProd.set(
+        item.productId,
+        (unitsInTransitByProd.get(item.productId) ?? 0) + item.quantity
+      );
+    }
+  }
+
+  // Net units sold per product by date & earliest sale date
   const lastSaleDateByProd = new Map<string, string>();
+  const firstSaleDateByProd = new Map<string, string>();
   const netUnitsSoldEntries: Array<{ productId: string; date: string; qty: number }> = [];
 
   for (const sale of activeSales) {
+    if (sale.saleDate > today) continue;
     const { returnedQtyByProduct } = getReturnableStateForSale(sale, params.customerReturns);
     for (const item of sale.items) {
       const retQty = returnedQtyByProduct.get(item.productId) ?? 0;
@@ -517,6 +649,10 @@ export function computeBusinessPerformanceReport(params: {
         date: sale.saleDate,
         qty: netQty,
       });
+      const prevFirst = firstSaleDateByProd.get(item.productId);
+      if (!prevFirst || sale.saleDate < prevFirst) {
+        firstSaleDateByProd.set(item.productId, sale.saleDate);
+      }
       const prevLast = lastSaleDateByProd.get(item.productId);
       if (!prevLast || sale.saleDate > prevLast) {
         lastSaleDateByProd.set(item.productId, sale.saleDate);
@@ -527,6 +663,7 @@ export function computeBusinessPerformanceReport(params: {
   const stockVelocity: StockVelocityRow[] = params.products
     .map((product) => {
       const currentStock = stockByProd.get(product.id) ?? 0;
+      const unitsInTransit = unitsInTransitByProd.get(product.id) ?? 0;
       const stockCostValue = stockCostByProd.get(product.id) ?? 0;
       const earliestDate = earliestDateByProd.get(product.id) || today;
       const historyDays = Math.max(0, diffDaysYmd(earliestDate, today)) + 1;
@@ -545,6 +682,24 @@ export function computeBusinessPerformanceReport(params: {
           : avgDailySales > 0
             ? Math.round(currentStock / avgDailySales)
             : null;
+
+      const firstSaleDate = firstSaleDateByProd.get(product.id);
+      const salesHistoryDays = firstSaleDate
+        ? Math.max(0, diffDaysYmd(firstSaleDate, today)) + 1
+        : 0;
+      const hasEnoughSalesHistory = salesHistoryDays >= 14;
+      const window30Days = Math.min(Math.max(1, salesHistoryDays), 30);
+      const window30Start = addDaysYmd(today, -(window30Days - 1));
+      const sold30 = hasEnoughSalesHistory
+        ? netUnitsSoldEntries
+            .filter((e) => e.productId === product.id && e.date >= window30Start && e.date <= today)
+            .reduce((acc, e) => acc + e.qty, 0)
+        : 0;
+      const avgDailySales30 = hasEnoughSalesHistory && window30Days > 0 ? sold30 / window30Days : 0;
+      const daysOfStockLeftWithTransit =
+        hasEnoughSalesHistory && avgDailySales30 > 0
+          ? Math.round((currentStock + unitsInTransit) / avgDailySales30)
+          : null;
 
       const lastSaleDate = lastSaleDateByProd.get(product.id) ?? null;
       const daysSinceLastSale = lastSaleDate
@@ -587,6 +742,10 @@ export function computeBusinessPerformanceReport(params: {
         status,
         latestLandedCost,
         suggestedPrice,
+        unitsInTransit,
+        salesHistoryDays,
+        hasEnoughSalesHistory,
+        daysOfStockLeftWithTransit,
       };
     })
     .sort((a, b) => b.unitsPerWeek - a.unitsPerWeek || b.stockCostValue - a.stockCostValue);
@@ -792,16 +951,30 @@ export function computeBusinessPerformanceReport(params: {
   const otherExpensesPaid = activeExpenses
     .filter((e) => e.entryKind === 'other_expense')
     .reduce((acc, e) => acc + e.amount, 0);
+  const totalOwnerWithdrawals = (params.ownerWithdrawals ?? []).reduce(
+    (acc, w) => acc + w.amount,
+    0
+  );
+  const ownerWithdrawalsOut = totalOwnerWithdrawals;
 
   const totalCashIn = ownerCapitalIn + customerPaymentsReceived + otherIncomeReceived;
   const totalCashOut =
-    supplierPaymentsMade + operatingExpensesPaid + customerRefundsOut + otherExpensesPaid;
+    supplierPaymentsMade +
+    operatingExpensesPaid +
+    customerRefundsOut +
+    otherExpensesPaid +
+    ownerWithdrawalsOut;
   const cashOnHand = totalCashIn - totalCashOut;
 
   const unpaidSupplierBalances = params.purchases.reduce((acc, pur) => {
     const summary = getPurchasePaymentSummary(pur, params.supplierPayments);
     return acc + summary.outstandingBalance;
   }, 0);
+
+  const { cashTiedUpInTransit, inTransitOrdersCount } = computeCashTiedUpInTransit(
+    params.purchases,
+    params.supplierPayments
+  );
 
   const customersStillOwe = activeSales.reduce((acc, sale) => {
     const net = getSaleNetMetrics(sale, params.customerReturns);
@@ -895,6 +1068,7 @@ export function computeBusinessPerformanceReport(params: {
 
   const investmentRecovery: InvestmentRecoverySummary = {
     totalInvestedCapital,
+    totalOwnerWithdrawals,
     moneyIHave,
     cumulativeNetProfit,
     recoveredAmount,
@@ -904,6 +1078,7 @@ export function computeBusinessPerformanceReport(params: {
     recoveryPct,
     customersStillOwe,
     stockOnShelvesCost,
+    cashTiedUpInTransit,
     youStillOweSuppliers,
     referenceWindowLabel,
     referenceNetMarginPct,
@@ -1011,8 +1186,11 @@ export function computeBusinessPerformanceReport(params: {
     operatingExpensesPaid,
     customerRefundsOut,
     otherExpensesPaid,
+    ownerWithdrawalsOut,
     totalCashOut,
     cashOnHand,
+    cashTiedUpInTransit,
+    inTransitOrdersCount,
     unpaidSupplierBalances,
     avgMonthlyOperatingExpenses,
     monthsWithOperatingExpenses,
@@ -1027,7 +1205,413 @@ export function computeBusinessPerformanceReport(params: {
   };
 
   // --------------------------------------------------------------------------
-  // 7. RULE-BASED INSIGHTS PANEL (UP TO 5 PLAIN-LANGUAGE ALERTS)
+  // 7. LEAD TIMES PER SOURCE, REORDER SUGGESTIONS, STOCK-OUTS & COST TRENDS
+  // --------------------------------------------------------------------------
+  const computeSourceLeadTime = (sourceType: PurchaseSourceType): SourceLeadTimeInfo => {
+    const defaultLead =
+      sourceType === 'local'
+        ? 2
+        : sourceType === 'import_sea'
+          ? Math.max(1, params.settings.importSeaLeadDays ?? 45)
+          : Math.max(1, params.settings.importAirLeadDays ?? 14);
+    const safetyBufferDays =
+      sourceType === 'local' ? localSafetyBufferDays : importSafetyBufferDays;
+
+    const matchingArrivals = params.purchases
+      .filter((pur) => {
+        if (!isPurchaseStockArrived(pur)) return false;
+        if (getPurchaseSourceType(pur) !== sourceType) return false;
+        const orderDate = pur.orderDate || pur.purchaseDate;
+        const arrivalDate = pur.arrivalDate;
+        if (!orderDate || !arrivalDate || arrivalDate < orderDate) return false;
+        // Count orders with >0 days lead time, or orders that went through the Ordered -> Arrived flow
+        const status = getPurchaseOrderStatus(pur);
+        const wentThroughOrderFlow =
+          status === 'arrived' && Boolean(pur.arrivedAt) && Boolean(pur.expectedArrivalDate);
+        return arrivalDate > orderDate || wentThroughOrderFlow;
+      })
+      .sort((a, b) => {
+        const aArr = a.arrivalDate || a.purchaseDate;
+        const bArr = b.arrivalDate || b.purchaseDate;
+        if (aArr !== bArr) return bArr.localeCompare(aArr);
+        return b.createdAt.localeCompare(a.createdAt);
+      })
+      .slice(0, 3);
+
+    const sampleDays = matchingArrivals.map((pur) =>
+      Math.max(0, diffDaysYmd(pur.orderDate || pur.purchaseDate, pur.arrivalDate!))
+    );
+    const leadTimeDays =
+      sampleDays.length > 0
+        ? Math.round(sampleDays.reduce((acc, d) => acc + d, 0) / sampleDays.length)
+        : defaultLead;
+
+    return {
+      sourceType,
+      label: getPurchaseSourceLabel(sourceType),
+      leadTimeDays,
+      safetyBufferDays,
+      sampleCount: sampleDays.length,
+      sampleDays,
+      isDefault: sampleDays.length === 0,
+    };
+  };
+
+  const leadTimesBySource: Record<PurchaseSourceType, SourceLeadTimeInfo> = {
+    local: computeSourceLeadTime('local'),
+    import_sea: computeSourceLeadTime('import_sea'),
+    import_air: computeSourceLeadTime('import_air'),
+  };
+
+  // Helper: compute chronological stock-out days per product
+  const computeProductStockOutInfo = (
+    productId: string,
+    currentStock: number
+  ): { stockOutDays: number; isCurrentlyOutOfStock: boolean } => {
+    const deltaByDate = new Map<string, number>();
+    const addDelta = (date: string, delta: number) => {
+      if (!date || delta === 0) return;
+      deltaByDate.set(date, (deltaByDate.get(date) ?? 0) + delta);
+    };
+
+    for (const pur of params.purchases) {
+      if (!isPurchaseStockArrived(pur)) continue;
+      const stockDate = getPurchaseEffectiveStockDate(pur);
+      for (const item of pur.items) {
+        if (item.productId === productId) addDelta(stockDate, item.quantity);
+      }
+    }
+    for (const sale of activeSales) {
+      for (const item of sale.items) {
+        if (item.productId === productId) addDelta(sale.saleDate, -item.quantity);
+      }
+    }
+    for (const ret of params.customerReturns) {
+      for (const item of ret.items) {
+        if (item.productId === productId) addDelta(ret.returnDate, item.quantity);
+      }
+    }
+    for (const adj of params.stockAdjustments) {
+      if (adj.productId === productId) addDelta(adj.adjustmentDate, adj.signedQuantity);
+    }
+
+    const dates = Array.from(deltaByDate.keys())
+      .filter((d) => d <= today)
+      .sort((a, b) => a.localeCompare(b));
+
+    if (dates.length === 0) {
+      return { stockOutDays: 0, isCurrentlyOutOfStock: false };
+    }
+
+    let running = 0;
+    let hasEverHadStock = false;
+    let emptyStartDate: string | null = null;
+    let lastCompletedStreakDays = 0;
+    let lastCompletedStreakEnd: string | null = null;
+
+    for (const d of dates) {
+      const prevRunning = running;
+      running += deltaByDate.get(d) ?? 0;
+      if (running > 0) {
+        hasEverHadStock = true;
+        if (emptyStartDate !== null) {
+          const streak = Math.max(0, diffDaysYmd(emptyStartDate, d));
+          if (streak >= 1) {
+            lastCompletedStreakDays = streak;
+            lastCompletedStreakEnd = d;
+          }
+          emptyStartDate = null;
+        }
+      } else if (hasEverHadStock && prevRunning > 0 && running <= 0) {
+        emptyStartDate = d;
+      }
+    }
+
+    if (currentStock <= 0 && hasEverHadStock) {
+      const streak = emptyStartDate ? Math.max(0, diffDaysYmd(emptyStartDate, today)) : 0;
+      return { stockOutDays: streak, isCurrentlyOutOfStock: true };
+    }
+
+    const ninetyDaysAgo = addDaysYmd(today, -89);
+    if (
+      lastCompletedStreakDays >= 1 &&
+      lastCompletedStreakEnd &&
+      lastCompletedStreakEnd >= ninetyDaysAgo
+    ) {
+      return { stockOutDays: lastCompletedStreakDays, isCurrentlyOutOfStock: false };
+    }
+
+    return { stockOutDays: 0, isCurrentlyOutOfStock: false };
+  };
+
+  // Group real purchase batches per product (chronological oldest -> newest)
+  const batchesByProdChrono = new Map<string, InventoryBatch[]>();
+  for (const b of params.batches) {
+    if (b.purchaseId.startsWith('ADJ:')) continue;
+    const list = batchesByProdChrono.get(b.productId) ?? [];
+    list.push(b);
+    batchesByProdChrono.set(b.productId, list);
+  }
+  for (const list of batchesByProdChrono.values()) {
+    list.sort((a, b) =>
+      a.purchaseDate !== b.purchaseDate
+        ? a.purchaseDate.localeCompare(b.purchaseDate)
+        : a.createdAt.localeCompare(b.createdAt)
+    );
+  }
+
+  const reorderSuggestions: ProductReorderSuggestion[] = [];
+  const costTrends: ProductCostTrendRow[] = [];
+
+  for (const product of params.products) {
+    const prodBatches = batchesByProdChrono.get(product.id) ?? [];
+    const currentStock = stockByProd.get(product.id) ?? 0;
+    const unitsInTransit = unitsInTransitByProd.get(product.id) ?? 0;
+    const effectiveStock = currentStock + unitsInTransit;
+
+    const firstSaleDate = firstSaleDateByProd.get(product.id);
+    const salesHistoryDays = firstSaleDate
+      ? Math.max(0, diffDaysYmd(firstSaleDate, today)) + 1
+      : 0;
+    const hasEnoughSalesHistory = salesHistoryDays >= 14;
+    const windowDays = Math.min(Math.max(1, salesHistoryDays), 30);
+    const windowStart = addDaysYmd(today, -(windowDays - 1));
+    const recent30dUnitsSold = hasEnoughSalesHistory
+      ? netUnitsSoldEntries
+          .filter((e) => e.productId === product.id && e.date >= windowStart && e.date <= today)
+          .reduce((acc, e) => acc + e.qty, 0)
+      : 0;
+    const avgDailySales30d =
+      hasEnoughSalesHistory && windowDays > 0 ? recent30dUnitsSold / windowDays : 0;
+    const daysOfStockLeft =
+      hasEnoughSalesHistory && avgDailySales30d > 0
+        ? Math.round(effectiveStock / avgDailySales30d)
+        : null;
+
+    // Distinct sources in batch history (fallback to product.defaultSourceType)
+    const lastBatchBySource = new Map<PurchaseSourceType, InventoryBatch>();
+    for (const b of prodBatches) {
+      const parentPur = purchaseById.get(b.purchaseId);
+      const src: PurchaseSourceType = parentPur
+        ? getPurchaseSourceType(parentPur)
+        : (product.defaultSourceType ?? 'local');
+      lastBatchBySource.set(src, b); // prodBatches is oldest->newest, so last overwrite is newest batch for that source
+    }
+
+    const sourcesForProduct: PurchaseSourceType[] =
+      lastBatchBySource.size > 0
+        ? Array.from(lastBatchBySource.keys())
+        : [product.defaultSourceType ?? 'local'];
+
+    const dueSoonCutoff = addDaysYmd(today, 7);
+    const sourceOptions: ProductSourceReorderOption[] = sourcesForProduct.map((src) => {
+      const ltInfo = leadTimesBySource[src];
+      const srcBatch = lastBatchBySource.get(src);
+      const lastLandedCostPerUnit = srcBatch?.landedCostPerUnit ?? 0;
+
+      let reorderDate: string | null = null;
+      let isReorderOverdue = false;
+      let isReorderDueSoon = false;
+      let rawSuggestedQty = 0;
+      let suggestedQty = 0;
+      let wasCappedBySafeToReinvest = false;
+
+      if (hasEnoughSalesHistory && avgDailySales30d > 0 && daysOfStockLeft !== null) {
+        const deltaDays = daysOfStockLeft - ltInfo.leadTimeDays - ltInfo.safetyBufferDays;
+        reorderDate = addDaysYmd(today, deltaDays);
+        isReorderOverdue = reorderDate <= today;
+        isReorderDueSoon = reorderDate <= dueSoonCutoff;
+
+        rawSuggestedQty = Math.max(
+          0,
+          Math.round(
+            avgDailySales30d * (ltInfo.leadTimeDays + 30) - currentStock - unitsInTransit
+          )
+        );
+        if (rawSuggestedQty > 0 && lastLandedCostPerUnit > 0) {
+          const maxAffordable = Math.floor(Math.max(0, safeToReinvest) / lastLandedCostPerUnit);
+          suggestedQty = Math.min(rawSuggestedQty, maxAffordable);
+          wasCappedBySafeToReinvest = suggestedQty < rawSuggestedQty;
+        } else {
+          suggestedQty = rawSuggestedQty;
+        }
+      }
+
+      return {
+        sourceType: src,
+        sourceLabel: ltInfo.label,
+        leadTimeDays: ltInfo.leadTimeDays,
+        safetyBufferDays: ltInfo.safetyBufferDays,
+        leadTimeIsDefault: ltInfo.isDefault,
+        lastBatchDate: srcBatch?.purchaseDate ?? null,
+        lastLandedCostPerUnit,
+        reorderDate,
+        isReorderOverdue,
+        isReorderDueSoon,
+        rawSuggestedQty,
+        suggestedQty,
+        wasCappedBySafeToReinvest,
+        estimatedCost: suggestedQty * lastLandedCostPerUnit,
+      };
+    });
+
+    // Order source options putting product.defaultSourceType first if present
+    const preferredSrc = product.defaultSourceType ?? 'local';
+    sourceOptions.sort((a, b) => {
+      if (a.sourceType === preferredSrc && b.sourceType !== preferredSrc) return -1;
+      if (b.sourceType === preferredSrc && a.sourceType !== preferredSrc) return 1;
+      return a.lastLandedCostPerUnit - b.lastLandedCostPerUnit;
+    });
+
+    let multiSourceComparison: ProductSourceCostComparison | null = null;
+    if (sourceOptions.length >= 2) {
+      const sortedByCost = [...sourceOptions].sort(
+        (a, b) => a.lastLandedCostPerUnit - b.lastLandedCostPerUnit
+      );
+      const cheapest = sortedByCost[0];
+      const mostExpensive = sortedByCost[sortedByCost.length - 1];
+      const diff = mostExpensive.lastLandedCostPerUnit - cheapest.lastLandedCostPerUnit;
+      multiSourceComparison = {
+        cheapestSourceType: cheapest.sourceType,
+        cheapestSourceLabel: cheapest.sourceLabel,
+        cheapestLandedCost: cheapest.lastLandedCostPerUnit,
+        mostExpensiveSourceType: mostExpensive.sourceType,
+        mostExpensiveSourceLabel: mostExpensive.sourceLabel,
+        mostExpensiveLandedCost: mostExpensive.lastLandedCostPerUnit,
+        costDifferencePerUnit: diff,
+        summaryLabel:
+          diff > 0
+            ? `Estimate: ${cheapest.sourceLabel} is KSh ${diff.toLocaleString('en-KE')}/unit lower landed cost than ${mostExpensive.sourceLabel} (last batch from each)`
+            : `Estimate: Both sources had the same last-batch landed cost (KSh ${cheapest.lastLandedCostPerUnit.toLocaleString('en-KE')}/unit)`,
+      };
+    }
+
+    const { stockOutDays, isCurrentlyOutOfStock } = computeProductStockOutInfo(
+      product.id,
+      currentStock
+    );
+    const stockOutAlertText =
+      stockOutDays >= 1
+        ? `Stock-out: ${product.name} was empty for ${stockOutDays} ${stockOutDays === 1 ? 'day' : 'days'}`
+        : null;
+
+    const primaryOption =
+      sourceOptions.find((o) => o.sourceType === preferredSrc) ?? sourceOptions[0];
+    const primaryReorderAlertText =
+      primaryOption && primaryOption.reorderDate && primaryOption.isReorderDueSoon
+        ? `Order ${product.name} by ${formatNairobiDate(primaryOption.reorderDate)} or you may run out before the next shipment arrives`
+        : null;
+
+    reorderSuggestions.push({
+      productId: product.id,
+      productName: product.name,
+      sku: product.sku,
+      currentStock,
+      unitsInTransit,
+      effectiveStock,
+      salesHistoryDays,
+      hasEnoughSalesHistory,
+      recent30dUnitsSold,
+      avgDailySales30d,
+      daysOfStockLeft,
+      stockOutDays,
+      isCurrentlyOutOfStock,
+      stockOutAlertText,
+      primarySourceType: primaryOption?.sourceType ?? preferredSrc,
+      primaryReorderAlertText,
+      sourceOptions,
+      multiSourceComparison,
+    });
+
+    // Cost Trend (last 5 batches chronologically)
+    if (prodBatches.length > 0) {
+      const startIndex = Math.max(0, prodBatches.length - 5);
+      const last5 = prodBatches.slice(startIndex);
+      const points: BatchCostTrendPoint[] = last5.map((batch, idx) => {
+        const globalIdx = startIndex + idx;
+        const prevBatch = globalIdx > 0 ? prodBatches[globalIdx - 1] : null;
+        const diffFromPrev = prevBatch
+          ? batch.landedCostPerUnit - prevBatch.landedCostPerUnit
+          : null;
+        const pctChangeFromPrev =
+          prevBatch && prevBatch.landedCostPerUnit > 0
+            ? Math.round(
+                ((batch.landedCostPerUnit - prevBatch.landedCostPerUnit) /
+                  prevBatch.landedCostPerUnit) *
+                  1000
+              ) / 10
+            : null;
+        const parentPur = purchaseById.get(batch.purchaseId);
+        const src: PurchaseSourceType = parentPur
+          ? getPurchaseSourceType(parentPur)
+          : (product.defaultSourceType ?? 'local');
+
+        return {
+          batchId: batch.id,
+          purchaseDate: batch.purchaseDate,
+          sourceType: src,
+          sourceLabel: getPurchaseSourceLabel(src),
+          initialQty: batch.initialQty,
+          landedCostPerUnit: batch.landedCostPerUnit,
+          pctChangeFromPrev,
+          diffFromPrev,
+        };
+      });
+
+      const firstInWindow = points[0];
+      const latestPoint = points[points.length - 1];
+      const overallPctChangeAcrossWindow =
+        points.length >= 2 && firstInWindow.landedCostPerUnit > 0
+          ? Math.round(
+              ((latestPoint.landedCostPerUnit - firstInWindow.landedCostPerUnit) /
+                firstInWindow.landedCostPerUnit) *
+                1000
+            ) / 10
+          : null;
+
+      let direction: CostTrendDirection = 'single';
+      if (points.length >= 2) {
+        if ((latestPoint.diffFromPrev ?? 0) > 0) direction = 'rising';
+        else if ((latestPoint.diffFromPrev ?? 0) < 0) direction = 'falling';
+        else direction = 'steady';
+      }
+
+      costTrends.push({
+        productId: product.id,
+        productName: product.name,
+        sku: product.sku,
+        batches: points,
+        latestLandedCost: latestPoint.landedCostPerUnit,
+        latestPctChangeFromPrev: latestPoint.pctChangeFromPrev,
+        overallPctChangeAcrossWindow,
+        direction,
+      });
+    }
+  }
+
+  reorderSuggestions.sort((a, b) => {
+    const aDue = a.primaryReorderAlertText ? 1 : 0;
+    const bDue = b.primaryReorderAlertText ? 1 : 0;
+    if (aDue !== bDue) return bDue - aDue;
+    const aOut = a.isCurrentlyOutOfStock ? 1 : 0;
+    const bOut = b.isCurrentlyOutOfStock ? 1 : 0;
+    if (aOut !== bOut) return bOut - aOut;
+    if (a.daysOfStockLeft !== null && b.daysOfStockLeft !== null) {
+      return a.daysOfStockLeft - b.daysOfStockLeft;
+    }
+    if (a.daysOfStockLeft !== null) return -1;
+    if (b.daysOfStockLeft !== null) return 1;
+    return b.recent30dUnitsSold - a.recent30dUnitsSold;
+  });
+
+  costTrends.sort((a, b) => {
+    const aHasChange = Math.abs(a.latestPctChangeFromPrev ?? 0);
+    const bHasChange = Math.abs(b.latestPctChangeFromPrev ?? 0);
+    return bHasChange - aHasChange || b.batches.length - a.batches.length;
+  });
+
+  // --------------------------------------------------------------------------
+  // 8. RULE-BASED INSIGHTS PANEL (PLAIN-LANGUAGE ALERTS)
   // --------------------------------------------------------------------------
   const candidateAlerts: Array<PerformanceAlert & { priority: number }> = [];
 
@@ -1057,10 +1641,60 @@ export function computeBusinessPerformanceReport(params: {
     });
   }
 
-  // Rule C: Low stock on fast seller
+  // Rule B2: Overdue purchase orders (7+ days past expected arrival)
+  const overdueOrders = params.purchases.filter((pur) => isPurchaseOverdue(pur, today).isOverdue);
+  if (overdueOrders.length > 0) {
+    candidateAlerts.push({
+      id: 'alert-overdue-orders',
+      severity: 'warning',
+      priority: 87,
+      title: `${overdueOrders.length} purchase order${overdueOrders.length === 1 ? '' : 's'} overdue by 7+ days`,
+      message:
+        'Check expected arrival dates and either mark arrived orders into stock or update/cancel delayed orders.',
+      actionLabel: 'Review orders',
+      targetTab: 'orders',
+    });
+  }
+
+  // Rule R1: Reorder date alert ("Order [product] by [date] or you may run out before the next shipment arrives")
+  for (const sug of reorderSuggestions) {
+    if (!sug.primaryReorderAlertText) continue;
+    const primaryOpt =
+      sug.sourceOptions.find((o) => o.sourceType === sug.primarySourceType) ??
+      sug.sourceOptions[0];
+    candidateAlerts.push({
+      id: `alert-reorder-${sug.productId}`,
+      severity: primaryOpt?.isReorderOverdue ? 'critical' : 'warning',
+      priority: primaryOpt?.isReorderOverdue ? 89 : 84,
+      title: sug.primaryReorderAlertText,
+      message: `Suggestion: ~${sug.daysOfStockLeft ?? 0} days of stock left (${sug.currentStock} on hand + ${sug.unitsInTransit} in transit) against a ${primaryOpt?.leadTimeDays ?? 2}-day lead time + ${primaryOpt?.safetyBufferDays ?? 3}-day buffer.`,
+      actionLabel: 'Buy stock',
+      targetTab: 'orders',
+      productId: sug.productId,
+    });
+  }
+
+  // Rule R2: Stock-out duration alert ("Stock-out: [product] was empty for X days")
+  for (const sug of reorderSuggestions) {
+    if (!sug.stockOutAlertText) continue;
+    candidateAlerts.push({
+      id: `alert-stockout-${sug.productId}`,
+      severity: sug.isCurrentlyOutOfStock ? 'critical' : 'info',
+      priority: sug.isCurrentlyOutOfStock ? 86 : 72,
+      title: sug.stockOutAlertText,
+      message: sug.isCurrentlyOutOfStock
+        ? `${sug.productName} currently has 0 units on hand. Restock to avoid losing sales.`
+        : `${sug.productName} ran out recently before new stock arrived.`,
+      actionLabel: 'Check inventory',
+      targetTab: 'inventory',
+    });
+  }
+
+  // Rule C: Low stock on fast seller (if not already covered by a reorder alert)
   const urgentFastSeller = stockVelocity.find(
     (v) =>
       v.status === 'fast_mover' &&
+      !candidateAlerts.some((a) => a.id === `alert-reorder-${v.productId}`) &&
       (v.currentStock <= v.minStockAlert ||
         (v.daysOfStockRemaining !== null && v.daysOfStockRemaining <= 7))
   );
@@ -1068,7 +1702,7 @@ export function computeBusinessPerformanceReport(params: {
     candidateAlerts.push({
       id: 'alert-fast-low-stock',
       severity: 'warning',
-      priority: 85,
+      priority: 82,
       title: `${urgentFastSeller.productName} is selling fast and running low`,
       message: `Only ${urgentFastSeller.currentStock} unit${urgentFastSeller.currentStock === 1 ? '' : 's'} left at ${urgentFastSeller.unitsPerWeek} units/week${
         urgentFastSeller.daysOfStockRemaining !== null
@@ -1143,7 +1777,7 @@ export function computeBusinessPerformanceReport(params: {
 
   const alerts: PerformanceAlert[] = candidateAlerts
     .sort((a, b) => b.priority - a.priority)
-    .slice(0, 5)
+    .slice(0, 8)
     .map(({ priority: _p, ...rest }) => rest);
 
   return {
@@ -1151,6 +1785,8 @@ export function computeBusinessPerformanceReport(params: {
     today,
     slowMoverDays,
     deadStockDays,
+    importSafetyBufferDays,
+    localSafetyBufferDays,
     topEarners,
     topEarnersInsight,
     stockVelocity,
@@ -1158,6 +1794,9 @@ export function computeBusinessPerformanceReport(params: {
     investmentRecovery,
     monthlyProfitLoss,
     safeToReinvest: safeToReinvestSummary,
+    leadTimesBySource,
+    reorderSuggestions,
+    costTrends,
     alerts,
   };
 }

@@ -12,6 +12,7 @@ import type {
   StockPurchase,
   SupplierPayment,
 } from '../types/business';
+import { getPurchaseEffectiveStockDate, isPurchaseStockArrived } from './accounting';
 import { isDateInRange, type ResolvedDateRange } from './dashboard';
 import { getNairobiTodayDate } from './format';
 import { computeMarginPct, computeSuggestedPrice } from './money';
@@ -747,12 +748,14 @@ export function computeInventoryReport(params: {
 
   const activeSales = params.sales.filter((s) => s.status === 'active');
 
-  // Track last purchase date & last sale date per product
+  // Track last purchase date & last sale date per product (arrived/received purchases only)
   const lastPurchaseByProd = new Map<string, string>();
   for (const pur of params.purchases) {
+    if (!isPurchaseStockArrived(pur)) continue;
+    const stockDate = getPurchaseEffectiveStockDate(pur);
     for (const item of pur.items) {
       const prev = lastPurchaseByProd.get(item.productId);
-      if (!prev || pur.purchaseDate > prev) lastPurchaseByProd.set(item.productId, pur.purchaseDate);
+      if (!prev || stockDate > prev) lastPurchaseByProd.set(item.productId, stockDate);
     }
   }
 
@@ -785,7 +788,9 @@ export function computeInventoryReport(params: {
   };
 
   for (const pur of params.purchases) {
-    if (!isDateInRange(pur.purchaseDate, startDate, endDate)) continue;
+    if (!isPurchaseStockArrived(pur)) continue;
+    const stockDate = getPurchaseEffectiveStockDate(pur);
+    if (!isDateInRange(stockDate, startDate, endDate)) continue;
     for (const item of pur.items) {
       ensureMov(item.productId).purchasedIn += item.quantity;
     }

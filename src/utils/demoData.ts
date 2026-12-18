@@ -247,6 +247,7 @@ export function buildDemonstrationDataset(params?: {
     description: d.description,
     minStockAlert: d.minStockAlert,
     targetMarkupPct: d.targetMarkupPct,
+    defaultSourceType: 'local',
     isDemo: true,
     createdAt: `${twoMonthsAgoMid}T08:30:00+03:00`,
     updatedAt: `${twoMonthsAgoMid}T08:30:00+03:00`,
@@ -300,6 +301,10 @@ export function buildDemonstrationDataset(params?: {
     const purchase: StockPurchase = {
       id: purchaseId,
       purchaseDate: cfg.purchaseDate,
+      sourceType: 'local',
+      orderStatus: 'arrived',
+      orderDate: cfg.purchaseDate,
+      arrivalDate: cfg.purchaseDate,
       supplierName: cfg.supplierName,
       supplierReference: cfg.supplierReference,
       paymentStatus:
