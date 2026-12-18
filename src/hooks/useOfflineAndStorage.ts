@@ -124,7 +124,19 @@ export function useOfflineAndStorage(): StorageStatus {
         .catch(() => {});
     }
 
+    let removeControllerListener: (() => void) | undefined;
+
     if ('serviceWorker' in navigator) {
+      const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
+      const onControllerChange = () => {
+        if (hadControllerAtBoot) {
+          setNeedsRefreshForUpdate(true);
+        }
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+      removeControllerListener = () =>
+        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+
       const updateSW = registerSW({
         immediate: true,
         onOfflineReady() {
@@ -170,6 +182,7 @@ export function useOfflineAndStorage(): StorageStatus {
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      removeControllerListener?.();
     };
   }, [inspectCacheAndStorage]);
 
