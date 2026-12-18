@@ -3,6 +3,13 @@ import { registerSW } from 'virtual:pwa-register';
 
 export type OfflineCacheState = 'checking' | 'ready' | 'unsupported';
 
+export type UpdateCheckResult =
+  | 'update_ready'
+  | 'up_to_date'
+  | 'offline'
+  | 'unsupported'
+  | 'error';
+
 export interface StorageStatus {
   isPersisted: boolean | null;
   usageBytes: number | null;
@@ -11,7 +18,9 @@ export interface StorageStatus {
   offlineCacheState: OfflineCacheState;
   cachedAssetsCount: number;
   needsRefreshForUpdate: boolean;
+  isCheckingForUpdates: boolean;
   requestPersistentStorage: () => Promise<boolean>;
+  checkForUpdates: () => Promise<UpdateCheckResult>;
   applyUpdate: () => Promise<void>;
   refreshCacheCheck: () => Promise<void>;
 }
@@ -26,6 +35,7 @@ export function useOfflineAndStorage(): StorageStatus {
   const [offlineCacheState, setOfflineCacheState] = useState<OfflineCacheState>('checking');
   const [cachedAssetsCount, setCachedAssetsCount] = useState<number>(0);
   const [needsRefreshForUpdate, setNeedsRefreshForUpdate] = useState(false);
+  const [isCheckingForUpdates, setIsCheckingForUpdates] = useState(false);
   const [updateSWFn, setUpdateSWFn] = useState<((reloadPage?: boolean) => Promise<void>) | null>(
     null
   );
@@ -65,6 +75,9 @@ export function useOfflineAndStorage(): StorageStatus {
       setCachedAssetsCount(totalEntries);
 
       const reg = await navigator.serviceWorker.getRegistration();
+      if (reg?.waiting) {
+        setNeedsRefreshForUpdate(true);
+      }
       if (reg?.active && totalEntries > 0) {
         setOfflineCacheState('ready');
       } else if (reg?.active) {
@@ -121,7 +134,13 @@ export function useOfflineAndStorage(): StorageStatus {
         onNeedRefresh() {
           setNeedsRefreshForUpdate(true);
         },
+        onNeedReload() {
+          setNeedsRefreshForUpdate(true);
+        },
         onRegisteredSW(_swUrl, registration) {
+          if (registration?.waiting) {
+            setNeedsRefreshForUpdate(true);
+          }
           if (registration?.active) {
             setOfflineCacheState('ready');
           }
@@ -134,7 +153,10 @@ export function useOfflineAndStorage(): StorageStatus {
       setUpdateSWFn(() => updateSW);
 
       navigator.serviceWorker.ready
-        .then(() => {
+        .then((reg) => {
+          if (reg.waiting) {
+            setNeedsRefreshForUpdate(true);
+          }
           setOfflineCacheState('ready');
           void inspectCacheAndStorage();
         })
@@ -151,12 +173,130 @@ export function useOfflineAndStorage(): StorageStatus {
     };
   }, [inspectCacheAndStorage]);
 
-  const applyUpdate = useCallback(async () => {
-    if (updateSWFn) {
-      await updateSWFn(true);
-    } else {
-      window.location.reload();
+  const checkForUpdates = useCallback(async (): Promise<UpdateCheckResult> => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return 'unsupported';
     }
+    if (!navigator.onLine) {
+      return 'offline';
+    }
+
+    setIsCheckingForUpdates(true);
+    try {
+      let reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        reg = await Promise.race<ServiceWorkerRegistration | undefined>([
+          navigator.serviceWorker.ready.catch(() => undefined),
+          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 3000)),
+        ]);
+      }
+
+      if (!reg) {
+        return 'unsupported';
+      }
+
+      if (reg.waiting) {
+        setNeedsRefreshForUpdate(true);
+        return 'update_ready';
+      }
+
+      let detectedInstalling: ServiceWorker | null = reg.installing ?? null;
+
+      const waitForWorkerReady = (worker: ServiceWorker) =>
+        new Promise<boolean>((resolve) => {
+          if (worker.state === 'installed' || worker.state === 'activated') {
+            resolve(true);
+            return;
+          }
+          if (worker.state === 'redundant') {
+            resolve(false);
+            return;
+          }
+          const timeoutId = window.setTimeout(() => {
+            worker.removeEventListener('statechange', onStateChange);
+            resolve(false);
+          }, 10000);
+          const onStateChange = () => {
+            if (worker.state === 'installed' || worker.state === 'activated') {
+              window.clearTimeout(timeoutId);
+              worker.removeEventListener('statechange', onStateChange);
+              resolve(true);
+            } else if (worker.state === 'redundant') {
+              window.clearTimeout(timeoutId);
+              worker.removeEventListener('statechange', onStateChange);
+              resolve(false);
+            }
+          };
+          worker.addEventListener('statechange', onStateChange);
+        });
+
+      const onUpdateFound = () => {
+        if (reg?.installing) {
+          detectedInstalling = reg.installing;
+        }
+      };
+      reg.addEventListener('updatefound', onUpdateFound);
+
+      try {
+        await reg.update();
+      } finally {
+        reg.removeEventListener('updatefound', onUpdateFound);
+      }
+
+      if (reg.waiting) {
+        setNeedsRefreshForUpdate(true);
+        return 'update_ready';
+      }
+
+      const workerToWatch = detectedInstalling ?? reg.installing;
+      if (workerToWatch) {
+        const ready = await waitForWorkerReady(workerToWatch);
+        if (ready || reg.waiting) {
+          setNeedsRefreshForUpdate(true);
+          return 'update_ready';
+        }
+      }
+
+      await inspectCacheAndStorage();
+      return 'up_to_date';
+    } catch {
+      return typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error';
+    } finally {
+      setIsCheckingForUpdates(false);
+    }
+  }, [inspectCacheAndStorage]);
+
+  const applyUpdate = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg?.waiting) {
+          let reloaded = false;
+          const doReload = () => {
+            if (reloaded) return;
+            reloaded = true;
+            window.location.reload();
+          };
+          navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          if (updateSWFn) {
+            void updateSWFn(true).catch(() => {});
+          }
+          window.setTimeout(doReload, 800);
+          return;
+        }
+      } catch {
+        // Fall through to standard reload
+      }
+    }
+    if (updateSWFn) {
+      try {
+        await updateSWFn(true);
+      } catch {
+        // Ignore and proceed to reload
+      }
+    }
+    window.location.reload();
   }, [updateSWFn]);
 
   return {
@@ -167,7 +307,9 @@ export function useOfflineAndStorage(): StorageStatus {
     offlineCacheState,
     cachedAssetsCount,
     needsRefreshForUpdate,
+    isCheckingForUpdates,
     requestPersistentStorage,
+    checkForUpdates,
     applyUpdate,
     refreshCacheCheck: inspectCacheAndStorage,
   };

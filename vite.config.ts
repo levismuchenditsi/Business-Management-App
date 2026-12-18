@@ -6,7 +6,12 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const buildTimeIso = new Date().toISOString();
+
   return {
+    define: {
+      __APP_BUILD_TIME__: JSON.stringify(buildTimeIso),
+    },
     plugins: [
       react(),
       tailwindcss(),
