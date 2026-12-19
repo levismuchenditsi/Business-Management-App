@@ -121,6 +121,7 @@ export default function App() {
   const [productToEdit, setProductToEdit] = useState<Product | null>(null);
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [preselectedProductId, setPreselectedProductId] = useState<string | null>(null);
+  const [purchaseToEdit, setPurchaseToEdit] = useState<StockPurchase | null>(null);
   const [calculatorProductId, setCalculatorProductId] = useState<string | null>(null);
   const [saleModalOpen, setSaleModalOpen] = useState(false);
   const [saleToEdit, setSaleToEdit] = useState<Sale | null>(null);
@@ -403,7 +404,14 @@ export default function App() {
   };
 
   const openStockPurchase = (productId?: string) => {
+    setPurchaseToEdit(null);
     setPreselectedProductId(productId ?? null);
+    setPurchaseModalOpen(true);
+  };
+
+  const openEditPurchase = (purchase: StockPurchase) => {
+    setPreselectedProductId(null);
+    setPurchaseToEdit(purchase);
     setPurchaseModalOpen(true);
   };
 
@@ -829,6 +837,7 @@ export default function App() {
               supplierPayments={activeData.supplierPayments}
               stockAdjustments={activeData.stockAdjustments}
               onAddStockPurchase={() => openStockPurchase()}
+              onEditPurchase={openEditPurchase}
               onPaySupplier={(purchase) => setPurchaseForPayment(purchase)}
             />
           )}
@@ -845,6 +854,7 @@ export default function App() {
               stockCounts={activeData.stockCounts}
               supplierPayments={activeData.supplierPayments}
               onAddStockPurchase={openStockPurchase}
+              onEditPurchase={openEditPurchase}
               onOpenStockAdjustment={openStockAdjustment}
               onOpenPhysicalCount={openPhysicalCount}
               onOpenCustomerReturn={() => openCustomerReturn()}
@@ -1012,9 +1022,14 @@ export default function App() {
         open={purchaseModalOpen}
         products={activeData.products}
         purchases={activeData.purchases}
+        supplierPayments={activeData.supplierPayments}
         settings={settings}
         preselectedProductId={preselectedProductId}
-        onClose={() => setPurchaseModalOpen(false)}
+        purchaseToEdit={purchaseToEdit}
+        onClose={() => {
+          setPurchaseModalOpen(false);
+          setPurchaseToEdit(null);
+        }}
         onOpenAddProduct={openNewProduct}
       />
 

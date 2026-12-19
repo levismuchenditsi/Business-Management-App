@@ -5,9 +5,11 @@ import {
   Banknote,
   CheckCircle2,
   ClipboardList,
+  Pencil,
   Plus,
   Search,
   Ship,
+  Trash2,
   Truck,
   X,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ import type {
 } from '../types/business';
 import {
   cancelPurchaseOrder,
+  deleteStockPurchase,
   markPurchaseOrderArrived,
   markPurchaseOrderShipped,
 } from '../db/database';
@@ -41,6 +44,7 @@ interface OrdersViewProps {
   supplierPayments: SupplierPayment[];
   stockAdjustments: StockAdjustment[];
   onAddStockPurchase: () => void;
+  onEditPurchase: (purchase: StockPurchase) => void;
   onPaySupplier: (purchase: StockPurchase) => void;
 }
 
@@ -50,6 +54,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   purchases,
   supplierPayments,
   onAddStockPurchase,
+  onEditPurchase,
   onPaySupplier,
 }) => {
   const today = useMemo(() => getNairobiTodayDate(), []);
@@ -76,6 +81,33 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [cancelTargetId, setCancelTargetId] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
+
+  // Delete order inline confirm state
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const handleConfirmDelete = async (purchaseId: string) => {
+    setDeleteBusy(true);
+    try {
+      const res = await deleteStockPurchase(purchaseId);
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text: res.reason || 'Could not delete this order.',
+        });
+      } else {
+        setFeedback({ type: 'success', text: 'Order deleted and stock updated.' });
+      }
+      setDeleteTargetId(null);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete order.',
+      });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   const summary = useMemo(() => {
     const { cashTiedUpInTransit, inTransitOrdersCount } = computeCashTiedUpInTransit(
@@ -582,6 +614,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          setDeleteTargetId(null);
                           setCancelTargetId(pur.id);
                           setCancelReason('');
                         }}
@@ -591,8 +624,58 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <span>Cancel</span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => onEditPurchase(pur)}
+                      aria-label="Edit order"
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Edit</span>
+                    </button>
+
+                    {deleteTargetId !== pur.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelTargetId(null);
+                          setDeleteTargetId(pur.id);
+                        }}
+                        aria-label="Delete order"
+                        className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 text-slate-500 dark:text-slate-400 hover:bg-red-50 hover:text-red-600 hover:border-red-200 dark:hover:bg-red-950/30 dark:hover:text-red-400 dark:hover:border-red-900/60"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {deleteTargetId === pur.id && (
+                  <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/25 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="text-xs font-semibold text-red-900 dark:text-red-200">
+                      Delete this order permanently? Any unused stock batches and initial payment
+                      records for it will also be removed.
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={deleteBusy}
+                        onClick={() => void handleConfirmDelete(pur.id)}
+                        className="min-h-[38px] rounded-lg bg-red-600 px-3.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {deleteBusy ? 'Deleting...' : 'Confirm Delete'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTargetId(null)}
+                        className="min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        Keep
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {cancelTargetId === pur.id && (
                   <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/25 p-3 space-y-2.5">

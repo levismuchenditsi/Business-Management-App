@@ -4,6 +4,7 @@ import {
   ClipboardCheck,
   History,
   Layers,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -48,6 +49,7 @@ interface InventoryViewProps {
   stockCounts: StockCount[];
   supplierPayments: SupplierPayment[];
   onAddStockPurchase: (productId?: string) => void;
+  onEditPurchase?: (purchase: StockPurchase) => void;
   onOpenStockAdjustment: (productId?: string) => void;
   onOpenPhysicalCount: () => void;
   onOpenCustomerReturn: () => void;
@@ -69,6 +71,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   stockCounts,
   supplierPayments,
   onAddStockPurchase,
+  onEditPurchase,
   onOpenStockAdjustment,
   onOpenPhysicalCount,
   onOpenCustomerReturn,
@@ -815,6 +818,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <option value="partial">Partial</option>
                         <option value="unpaid">Unpaid</option>
                       </select>
+                    )}
+
+                    {onEditPurchase && (
+                      <button
+                        type="button"
+                        onClick={() => onEditPurchase(pur)}
+                        aria-label="Edit purchase"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
                     )}
 
                     {confirmDeleteId === pur.id ? (

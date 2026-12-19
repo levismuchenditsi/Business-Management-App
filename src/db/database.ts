@@ -833,12 +833,329 @@ export async function updatePurchasePaymentStatus(
   }
 }
 
+export async function purchaseHasConsumedStock(purchaseId: string): Promise<boolean> {
+  const pur = await db.purchases.get(purchaseId);
+  const batches = await db.batches.where('purchaseId').equals(purchaseId).toArray();
+  if (batches.length === 0) return false;
+  if (batches.some((b) => b.remainingQty < b.initialQty)) return true;
+
+  const batchIds = new Set(batches.map((b) => b.id));
+  const shortfallIds = new Set(pur?.shortfallAdjustmentIds ?? []);
+
+  const [sales, adjustments] = await Promise.all([
+    db.sales.toArray(),
+    db.stockAdjustments.toArray(),
+  ]);
+
+  const usedInSale = sales.some(
+    (s) =>
+      s.status === 'active' &&
+      s.items.some((item) => item.batchesConsumed.some((bc) => batchIds.has(bc.batchId)))
+  );
+  if (usedInSale) return true;
+
+  const usedInAdjustment = adjustments.some(
+    (adj) =>
+      !shortfallIds.has(adj.id) &&
+      adj.batchesAffected.some((bc) => batchIds.has(bc.batchId))
+  );
+  return usedInAdjustment;
+}
+
+export async function updateStockPurchase(
+  purchaseId: string,
+  input: RecordStockPurchaseInput
+): Promise<StockPurchase> {
+  const now = getNairobiTimestamp();
+
+  return db.transaction(
+    'rw',
+    [db.purchases, db.batches, db.supplierPayments, db.sales, db.stockAdjustments],
+    async () => {
+      const existing = await db.purchases.get(purchaseId);
+      if (!existing) {
+        throw new Error('Purchase order not found.');
+      }
+
+      const existingStatus = getPurchaseOrderStatus(existing);
+      const wasArrived = existingStatus === 'received' || existingStatus === 'arrived';
+
+      const sourceType: PurchaseSourceType = input.sourceType ?? getPurchaseSourceType(existing);
+
+      let orderStatus: PurchaseOrderStatus;
+      if (sourceType === 'local') {
+        orderStatus = input.orderStatus === 'ordered' ? 'ordered' : 'received';
+      } else {
+        orderStatus =
+          input.orderStatus === 'shipped' || input.orderStatus === 'arrived'
+            ? input.orderStatus
+            : 'ordered';
+      }
+      const isArrivedNow = orderStatus === 'received' || orderStatus === 'arrived';
+
+      const cleanShippingTotal =
+        input.allocationMethod === 'manual'
+          ? input.lines.reduce((acc, l) => acc + parseWholeKsh(l.manualShippingTotal ?? 0), 0)
+          : parseWholeKsh(input.shippingTotal);
+
+      const cleanOtherTotal =
+        input.allocationMethod === 'manual'
+          ? input.lines.reduce((acc, l) => acc + parseWholeKsh(l.manualOtherTotal ?? 0), 0)
+          : parseWholeKsh(input.otherCostsTotal);
+
+      const allocatedLines = allocatePurchaseCosts(
+        input.lines,
+        cleanShippingTotal,
+        cleanOtherTotal,
+        input.allocationMethod
+      );
+
+      const totalPurchaseCost = allocatedLines.reduce((acc, l) => acc + l.linePurchaseCost, 0);
+      const totalLandedCost = allocatedLines.reduce((acc, l) => acc + l.lineLandedCostTotal, 0);
+
+      const existingBatches = await db.batches.where('purchaseId').equals(purchaseId).toArray();
+      const shortfallIds = new Set(existing.shortfallAdjustmentIds ?? []);
+      const batchIds = new Set(existingBatches.map((b) => b.id));
+
+      const [existingSP, sales, adjustments] = await Promise.all([
+        db.supplierPayments.where('purchaseId').equals(purchaseId).toArray(),
+        db.sales.toArray(),
+        db.stockAdjustments.toArray(),
+      ]);
+
+      const stockUsed =
+        existingBatches.some((b) => b.remainingQty < b.initialQty) ||
+        (batchIds.size > 0 &&
+          sales.some(
+            (s) =>
+              s.status === 'active' &&
+              s.items.some((item) => item.batchesConsumed.some((bc) => batchIds.has(bc.batchId)))
+          )) ||
+        (batchIds.size > 0 &&
+          adjustments.some(
+            (adj) =>
+              !shortfallIds.has(adj.id) &&
+              adj.batchesAffected.some((bc) => batchIds.has(bc.batchId))
+          ));
+
+      const linesChanged =
+        allocatedLines.length !== existing.items.length ||
+        allocatedLines.some((line, idx) => {
+          const prev = existing.items[idx];
+          return (
+            !prev ||
+            prev.productId !== line.productId ||
+            prev.quantity !== line.quantity ||
+            prev.unitPurchaseCost !== line.unitPurchaseCost ||
+            prev.allocatedShippingTotal !== line.allocatedShippingTotal ||
+            prev.allocatedOtherTotal !== line.allocatedOtherTotal ||
+            prev.landedCostPerUnit !== line.landedCostPerUnit
+          );
+        });
+
+      const costsChanged =
+        cleanShippingTotal !== existing.shippingTotal ||
+        cleanOtherTotal !== existing.otherCostsTotal ||
+        input.allocationMethod !== existing.allocationMethod;
+
+      if (stockUsed && ((wasArrived && !isArrivedNow) || linesChanged || costsChanged)) {
+        throw new Error(
+          'Some items from this purchase have already been sold or adjusted. Reverse those sales or adjustments first before changing products, quantities, costs, or moving this order back to transit.'
+        );
+      }
+
+      const subsequentPayments = existingSP.filter((p) => !p.isInitial);
+      const subsequentPaid = subsequentPayments.reduce((acc, p) => acc + p.amount, 0);
+      const initialPayment = existingSP.find((p) => p.isInitial);
+
+      if (subsequentPaid > totalLandedCost) {
+        throw new Error(
+          'Supplier payments already logged for this order exceed the new total cost. Increase the order total or adjust supplier payments first.'
+        );
+      }
+
+      let amountPaid = 0;
+      if (sourceType === 'local') {
+        amountPaid = totalLandedCost;
+      } else if (input.paymentStatus === 'paid') {
+        amountPaid = totalLandedCost;
+      } else if (input.paymentStatus === 'partial') {
+        const requested = parseWholeKsh(input.amountPaidNow ?? 0);
+        amountPaid = Math.min(totalLandedCost, Math.max(subsequentPaid, requested));
+      } else {
+        if (subsequentPaid > 0) {
+          throw new Error(
+            'Supplier payments have already been logged for this order. Set payment status to Partial or Paid.'
+          );
+        }
+        amountPaid = 0;
+      }
+
+      const outstandingBalance = Math.max(0, totalLandedCost - amountPaid);
+      const resolvedPaymentStatus: PaymentStatus =
+        sourceType === 'local'
+          ? 'paid'
+          : outstandingBalance === 0
+            ? 'paid'
+            : amountPaid > 0
+              ? 'partial'
+              : input.paymentStatus === 'partial'
+                ? 'partial'
+                : 'unpaid';
+
+      const effectiveArrivalDate = isArrivedNow
+        ? input.arrivalDate || input.purchaseDate
+        : undefined;
+      const effectiveArrivedAt = isArrivedNow ? existing.arrivedAt || now : undefined;
+
+      const updated: StockPurchase = {
+        ...existing,
+        purchaseDate: input.purchaseDate,
+        sourceType,
+        orderStatus,
+        orderDate: input.purchaseDate,
+        expectedArrivalDate:
+          orderStatus === 'ordered' || orderStatus === 'shipped' || sourceType !== 'local'
+            ? input.expectedArrivalDate?.trim() || undefined
+            : undefined,
+        shippedDate:
+          orderStatus === 'shipped'
+            ? existing.shippedDate || input.purchaseDate
+            : orderStatus === 'arrived'
+              ? existing.shippedDate
+              : undefined,
+        arrivalDate: effectiveArrivalDate,
+        arrivedAt: effectiveArrivedAt,
+        cancelledDate: undefined,
+        cancelReason: undefined,
+        receivedItems: stockUsed ? existing.receivedItems : undefined,
+        shortfallAdjustmentIds: stockUsed ? existing.shortfallAdjustmentIds : undefined,
+        supplierName: input.supplierName.trim(),
+        supplierReference: input.supplierReference.trim(),
+        paymentStatus: resolvedPaymentStatus,
+        amountPaid,
+        outstandingBalance,
+        shippingTotal: stockUsed ? existing.shippingTotal : cleanShippingTotal,
+        otherCostsTotal: stockUsed ? existing.otherCostsTotal : cleanOtherTotal,
+        allocationMethod: stockUsed ? existing.allocationMethod : input.allocationMethod,
+        notes: input.notes.trim(),
+        items: stockUsed ? existing.items : allocatedLines,
+        totalPurchaseCost: stockUsed ? existing.totalPurchaseCost : totalPurchaseCost,
+        totalLandedCost: stockUsed ? existing.totalLandedCost : totalLandedCost,
+      };
+
+      await db.purchases.put(updated);
+
+      if (stockUsed) {
+        for (const batch of existingBatches) {
+          await db.batches.update(batch.id, {
+            supplierReference: updated.supplierReference,
+            purchaseDate: effectiveArrivalDate || batch.purchaseDate,
+          });
+        }
+      } else {
+        await db.batches.where('purchaseId').equals(purchaseId).delete();
+        if (shortfallIds.size > 0) {
+          await db.stockAdjustments.bulkDelete([...shortfallIds]);
+        }
+        if (isArrivedNow) {
+          const freshBatches: InventoryBatch[] = allocatedLines.map((line) => ({
+            id: crypto.randomUUID(),
+            purchaseId,
+            productId: line.productId,
+            purchaseDate: effectiveArrivalDate!,
+            supplierReference: updated.supplierReference,
+            initialQty: line.quantity,
+            remainingQty: line.quantity,
+            unitPurchaseCost: line.unitPurchaseCost,
+            allocatedShippingPerUnit: line.allocatedShippingPerUnit,
+            allocatedOtherPerUnit: line.allocatedOtherPerUnit,
+            allocatedShippingTotal: line.allocatedShippingTotal,
+            allocatedOtherTotal: line.allocatedOtherTotal,
+            landedCostPerUnit: line.landedCostPerUnit,
+            isDemo: existing.isDemo,
+            createdAt: now,
+          }));
+          if (freshBatches.length > 0) {
+            await db.batches.bulkAdd(freshBatches);
+          }
+        }
+      }
+
+      const targetInitialAmount = Math.max(0, amountPaid - subsequentPaid);
+      if (targetInitialAmount > 0) {
+        if (initialPayment) {
+          await db.supplierPayments.update(initialPayment.id, {
+            supplierName: updated.supplierName,
+            supplierReference: updated.supplierReference,
+            amount: targetInitialAmount,
+            paymentMethod: input.paymentMethod ?? initialPayment.paymentMethod,
+            paymentDate: input.purchaseDate,
+            paidAt: `${input.purchaseDate}T09:00:00+03:00`,
+            note: isArrivedNow
+              ? 'Initial supplier payment at purchase'
+              : 'Advance supplier payment for order in transit',
+          });
+        } else {
+          const allSP = await db.supplierPayments.toArray();
+          const paymentRef = computeNextSequentialRef(allSP, (p) => p.paymentRef, 'SP');
+          await db.supplierPayments.add({
+            id: crypto.randomUUID(),
+            paymentRef,
+            purchaseId,
+            supplierName: updated.supplierName,
+            supplierReference: updated.supplierReference,
+            amount: targetInitialAmount,
+            paymentMethod: input.paymentMethod ?? 'Cash',
+            paymentDate: input.purchaseDate,
+            paidAt: `${input.purchaseDate}T09:00:00+03:00`,
+            note: isArrivedNow
+              ? 'Initial supplier payment at purchase'
+              : 'Advance supplier payment for order in transit',
+            isInitial: true,
+            isDemo: existing.isDemo,
+            createdAt: now,
+          });
+        }
+      } else if (initialPayment) {
+        await db.supplierPayments.delete(initialPayment.id);
+      }
+
+      return updated;
+    }
+  );
+}
+
 export async function deleteStockPurchase(
   purchaseId: string
 ): Promise<{ ok: boolean; reason?: string }> {
   const pur = await db.purchases.get(purchaseId);
   const batches = await db.batches.where('purchaseId').equals(purchaseId).toArray();
-  const hasConsumedStock = batches.some((b) => b.remainingQty < b.initialQty);
+  const batchIds = new Set(batches.map((b) => b.id));
+  const shortfallIds = pur?.shortfallAdjustmentIds ?? [];
+  const shortfallSet = new Set(shortfallIds);
+
+  const [sales, adjustments, sp] = await Promise.all([
+    db.sales.toArray(),
+    db.stockAdjustments.toArray(),
+    db.supplierPayments.where('purchaseId').equals(purchaseId).toArray(),
+  ]);
+
+  const hasConsumedStock =
+    batches.some((b) => b.remainingQty < b.initialQty) ||
+    (batchIds.size > 0 &&
+      sales.some(
+        (s) =>
+          s.status === 'active' &&
+          s.items.some((item) => item.batchesConsumed.some((bc) => batchIds.has(bc.batchId)))
+      )) ||
+    (batchIds.size > 0 &&
+      adjustments.some(
+        (adj) =>
+          !shortfallSet.has(adj.id) &&
+          adj.batchesAffected.some((bc) => batchIds.has(bc.batchId))
+      ));
+
   if (hasConsumedStock) {
     return {
       ok: false,
@@ -847,7 +1164,6 @@ export async function deleteStockPurchase(
     };
   }
 
-  const sp = await db.supplierPayments.where('purchaseId').equals(purchaseId).toArray();
   const hasSubsequentPayment = sp.some((p) => !p.isInitial);
   if (hasSubsequentPayment) {
     return {
@@ -856,8 +1172,6 @@ export async function deleteStockPurchase(
         'Supplier settlement payments have already been logged against this purchase.',
     };
   }
-
-  const shortfallIds = pur?.shortfallAdjustmentIds ?? [];
 
   await db.transaction(
     'rw',

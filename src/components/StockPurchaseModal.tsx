@@ -9,9 +9,18 @@ import type {
   PurchaseSourceType,
   SalePaymentMethod,
   StockPurchase,
+  SupplierPayment,
 } from '../types/business';
-import { recordStockPurchase } from '../db/database';
-import { getPurchaseSourceType } from '../utils/accounting';
+import {
+  purchaseHasConsumedStock,
+  recordStockPurchase,
+  updateStockPurchase,
+} from '../db/database';
+import {
+  getPurchaseOrderStatus,
+  getPurchasePaymentSummary,
+  getPurchaseSourceType,
+} from '../utils/accounting';
 import { getNairobiTodayDate } from '../utils/format';
 import {
   allocatePurchaseCosts,
@@ -26,8 +35,10 @@ interface StockPurchaseModalProps {
   open: boolean;
   products: Product[];
   purchases?: StockPurchase[];
+  supplierPayments?: SupplierPayment[];
   settings?: AppSettings;
   preselectedProductId?: string | null;
+  purchaseToEdit?: StockPurchase | null;
   onClose: () => void;
   onOpenAddProduct: () => void;
   onSaved?: () => void;
@@ -46,12 +57,15 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
   open,
   products,
   purchases = [],
+  supplierPayments = [],
   settings,
   preselectedProductId,
+  purchaseToEdit,
   onClose,
   onOpenAddProduct,
   onSaved,
 }) => {
+  const isEditing = Boolean(purchaseToEdit);
   const seaLeadDays = Math.max(1, settings?.importSeaLeadDays ?? 45);
   const airLeadDays = Math.max(1, settings?.importAirLeadDays ?? 14);
 
@@ -77,6 +91,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stockLocked, setStockLocked] = useState(false);
 
   const productMap = useMemo(() => {
     const map = new Map<string, Product>();
@@ -121,13 +136,17 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
   ) => {
     setSourceType(nextSource);
     setSourceManuallySelected(manualFlag);
-    setExpectedManuallyEdited(false);
-    setExpectedArrivalDate(getDefaultExpectedDate(baseDate, nextSource));
+    if (!isEditing || !expectedManuallyEdited) {
+      setExpectedManuallyEdited(false);
+      setExpectedArrivalDate(getDefaultExpectedDate(baseDate, nextSource));
+    }
     if (nextSource === 'local') {
       setOrderStatus('received');
       setPaymentStatus('paid');
       setAmountPaidNow('0');
-    } else {
+    } else if (stockLocked) {
+      setOrderStatus('arrived');
+    } else if (orderStatus === 'received' || orderStatus === 'arrived' || !isEditing) {
       setOrderStatus('ordered');
     }
   };
@@ -135,6 +154,61 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setStockLocked(false);
+
+    if (purchaseToEdit) {
+      const existingSource = getPurchaseSourceType(purchaseToEdit);
+      const existingStatusRaw = getPurchaseOrderStatus(purchaseToEdit);
+      const existingStatus: PurchaseOrderStatus =
+        existingStatusRaw === 'cancelled'
+          ? existingSource === 'local'
+            ? 'received'
+            : 'ordered'
+          : existingStatusRaw;
+      const baseDate = purchaseToEdit.orderDate || purchaseToEdit.purchaseDate;
+      const paySummary = getPurchasePaymentSummary(purchaseToEdit, supplierPayments);
+      const initialPayment = paySummary.paymentsForPurchase.find((p) => p.isInitial);
+      const fallbackMethod = paySummary.paymentsForPurchase[0]?.paymentMethod ?? 'M-Pesa';
+
+      setSourceType(existingSource);
+      setOrderStatus(existingStatus);
+      setSourceManuallySelected(true);
+      setPurchaseDate(baseDate);
+      setExpectedArrivalDate(
+        purchaseToEdit.expectedArrivalDate || getDefaultExpectedDate(baseDate, existingSource)
+      );
+      setExpectedManuallyEdited(Boolean(purchaseToEdit.expectedArrivalDate));
+      setArrivalDate(purchaseToEdit.arrivalDate || baseDate);
+      setSupplierName(purchaseToEdit.supplierName);
+      setSupplierReference(purchaseToEdit.supplierReference);
+      setPaymentStatus(paySummary.paymentStatus);
+      setAmountPaidNow(String(paySummary.amountPaid));
+      setPaymentMethod(initialPayment?.paymentMethod ?? fallbackMethod);
+      setAllocationMethod(purchaseToEdit.allocationMethod);
+      setManualInputMode(purchaseToEdit.allocationMethod === 'manual' ? 'line_total' : 'per_unit');
+      setShippingTotal(String(purchaseToEdit.shippingTotal));
+      setOtherCostsTotal(String(purchaseToEdit.otherCostsTotal));
+      setNotes(purchaseToEdit.notes);
+      setLines(
+        purchaseToEdit.items.map((item) => ({
+          key: crypto.randomUUID(),
+          productId: item.productId,
+          quantity: String(item.quantity),
+          unitPurchaseCost: String(item.unitPurchaseCost),
+          manualShipping: String(item.allocatedShippingTotal),
+          manualOther: String(item.allocatedOtherTotal),
+        }))
+      );
+
+      let cancelled = false;
+      void purchaseHasConsumedStock(purchaseToEdit.id).then((used) => {
+        if (!cancelled) setStockLocked(used);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const today = getNairobiTodayDate();
     setPurchaseDate(today);
     setArrivalDate(today);
@@ -168,9 +242,19 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
     );
 
     const initialSource = resolveDefaultSourceType(initSupplier, defaultProduct?.id);
-    applySourceTypeDefaults(initialSource, today, false);
+    setSourceType(initialSource);
+    setSourceManuallySelected(false);
+    setExpectedManuallyEdited(false);
+    setExpectedArrivalDate(getDefaultExpectedDate(today, initialSource));
+    if (initialSource === 'local') {
+      setOrderStatus('received');
+      setPaymentStatus('paid');
+      setAmountPaidNow('0');
+    } else {
+      setOrderStatus('ordered');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preselectedProductId, products]);
+  }, [open, preselectedProductId, purchaseToEdit, products]);
 
   const previewAllocations = useMemo(() => {
     const validLines = lines
@@ -214,6 +298,11 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
 
   const isLocal = sourceType === 'local';
   const isImmediateStock = orderStatus === 'received' || orderStatus === 'arrived';
+  const wasPurchaseArrived =
+    purchaseToEdit != null &&
+    (getPurchaseOrderStatus(purchaseToEdit) === 'received' ||
+      getPurchaseOrderStatus(purchaseToEdit) === 'arrived');
+  const isMovingBackToTransit = isEditing && wasPurchaseArrived && !isImmediateStock && !stockLocked;
 
   const handleSupplierChange = (nextSup: string) => {
     setSupplierName(nextSup);
@@ -321,8 +410,8 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
           ? orderStatus
           : 'ordered';
 
-      await recordStockPurchase({
-        purchaseDate: isLocal && effectiveOrderStatus === 'received' ? purchaseDate : purchaseDate,
+      const payload = {
+        purchaseDate,
         sourceType,
         orderStatus: effectiveOrderStatus,
         expectedArrivalDate:
@@ -335,7 +424,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
               : undefined,
         supplierName,
         supplierReference,
-        paymentStatus: isLocal ? 'paid' : paymentStatus,
+        paymentStatus: isLocal ? ('paid' as PaymentStatus) : paymentStatus,
         amountPaidNow:
           !isLocal && paymentStatus === 'partial' ? parseWholeKsh(amountPaidNow) : undefined,
         paymentMethod,
@@ -344,7 +433,13 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
         allocationMethod,
         notes,
         lines: preparedLines,
-      });
+      };
+
+      if (purchaseToEdit) {
+        await updateStockPurchase(purchaseToEdit.id, payload);
+      } else {
+        await recordStockPurchase(payload);
+      }
 
       onSaved?.();
       onClose();
@@ -369,12 +464,20 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
         <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-              {isImmediateStock ? 'Record Stock Purchase' : 'Record Purchase Order'}
+              {isEditing
+                ? 'Edit Purchase / Order'
+                : isImmediateStock
+                  ? 'Record Stock Purchase'
+                  : 'Record Purchase Order'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isImmediateStock
-                ? 'Creates a FIFO inventory batch per product line immediately'
-                : 'Tracks order in transit — stock & FIFO batches are created only when marked arrived'}
+              {isEditing
+                ? isImmediateStock
+                  ? 'Update order details, source type, costs, or stock quantities'
+                  : 'Move to transit or update order details — stock updates automatically'
+                : isImmediateStock
+                  ? 'Creates a FIFO inventory batch per product line immediately'
+                  : 'Tracks order in transit — stock & FIFO batches are created only when marked arrived'}
             </p>
           </div>
           <button
@@ -408,6 +511,24 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
             {error && (
               <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300">
                 {error}
+              </div>
+            )}
+
+            {stockLocked && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                Some items from this order have already been sold or adjusted. You can still update
+                the <strong>source type label</strong>, <strong>supplier info</strong>,{' '}
+                <strong>dates</strong>, <strong>payment status</strong>, and <strong>notes</strong>,
+                but products, quantities, costs, and moving back to transit are locked until those
+                sales or adjustments are reversed.
+              </div>
+            )}
+
+            {isMovingBackToTransit && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                Saving this order as <strong>{orderStatus === 'shipped' ? 'Shipped' : 'Ordered'}</strong>{' '}
+                will remove its unused stock batches so those items are removed from current stock
+                until you mark the order as <strong>Arrived</strong>.
               </div>
             )}
 
@@ -455,8 +576,9 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                       <button
                         key={st.id}
                         type="button"
+                        disabled={stockLocked && st.id === 'ordered'}
                         onClick={() => setOrderStatus(st.id)}
-                        className={`min-h-[36px] rounded-lg text-xs font-semibold transition ${
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed ${
                           orderStatus === st.id
                             ? 'bg-white dark:bg-[#111E36] text-slate-900 dark:text-white shadow-xs'
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -555,8 +677,9 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                       <button
                         key={st.id}
                         type="button"
+                        disabled={stockLocked && st.id !== 'arrived'}
                         onClick={() => setOrderStatus(st.id)}
-                        className={`min-h-[36px] rounded-lg text-xs font-semibold transition ${
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed ${
                           orderStatus === st.id
                             ? 'bg-white dark:bg-[#111E36] text-slate-900 dark:text-white shadow-xs'
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -749,8 +872,9 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                   <button
                     key={opt.id}
                     type="button"
+                    disabled={stockLocked}
                     onClick={() => setAllocationMethod(opt.id)}
-                    className={`min-h-[42px] rounded-xl border px-2 text-xs font-semibold transition whitespace-nowrap ${
+                    className={`min-h-[42px] rounded-xl border px-2 text-xs font-semibold transition whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
                       allocationMethod === opt.id
                         ? 'border-[#0B1528] bg-[#0B1528] text-white dark:border-emerald-500 dark:bg-emerald-600'
                         : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1528] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -772,9 +896,10 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                       inputMode="numeric"
                       min={0}
                       step={1}
+                      disabled={stockLocked}
                       value={shippingTotal}
                       onChange={(e) => setShippingTotal(e.target.value.replace(/[^0-9]/g, ''))}
-                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                     />
                   </div>
                   <div>
@@ -786,9 +911,10 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                       inputMode="numeric"
                       min={0}
                       step={1}
+                      disabled={stockLocked}
                       value={otherCostsTotal}
                       onChange={(e) => setOtherCostsTotal(e.target.value.replace(/[^0-9]/g, ''))}
-                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1528] px-3.5 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                     />
                   </div>
                 </div>
@@ -801,14 +927,16 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Products in {isImmediateStock ? 'Purchase' : 'Order'} ({lines.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={addLine}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Add Product Line</span>
-                </button>
+                {!stockLocked && (
+                  <button
+                    type="button"
+                    onClick={addLine}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Product Line</span>
+                  </button>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -828,10 +956,11 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                       <div className="flex items-center gap-2">
                         <select
                           value={line.productId}
+                          disabled={stockLocked}
                           onChange={(e) =>
                             updateLine(line.key, { productId: e.target.value }, idx)
                           }
-                          className="flex-1 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 text-sm font-medium text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                          className="flex-1 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 text-sm font-medium text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                         >
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
@@ -839,7 +968,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                             </option>
                           ))}
                         </select>
-                        {lines.length > 1 && (
+                        {lines.length > 1 && !stockLocked && (
                           <button
                             type="button"
                             onClick={() => removeLine(line.key)}
@@ -862,6 +991,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                             min={1}
                             step={1}
                             required
+                            disabled={stockLocked}
                             value={line.quantity}
                             onChange={(e) =>
                               updateLine(
@@ -872,7 +1002,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                                 idx
                               )
                             }
-                            className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                            className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                           />
                         </div>
 
@@ -886,6 +1016,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                             min={0}
                             step={1}
                             required
+                            disabled={stockLocked}
                             placeholder="1000"
                             value={line.unitPurchaseCost}
                             onChange={(e) =>
@@ -897,7 +1028,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                                 idx
                               )
                             }
-                            className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                            className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                           />
                         </div>
                       </div>
@@ -913,6 +1044,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                               inputMode="numeric"
                               min={0}
                               step={1}
+                              disabled={stockLocked}
                               value={line.manualShipping}
                               onChange={(e) =>
                                 updateLine(
@@ -923,7 +1055,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                                   idx
                                 )
                               }
-                              className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                              className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                             />
                           </div>
                           <div>
@@ -935,6 +1067,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                               inputMode="numeric"
                               min={0}
                               step={1}
+                              disabled={stockLocked}
                               value={line.manualOther}
                               onChange={(e) =>
                                 updateLine(
@@ -945,7 +1078,7 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
                                   idx
                                 )
                               }
-                              className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                              className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3 py-2 font-mono tabular-nums text-sm text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none disabled:opacity-50"
                             />
                           </div>
                         </div>
@@ -1029,9 +1162,11 @@ export const StockPurchaseModal: React.FC<StockPurchaseModalProps> = ({
               >
                 {saving
                   ? 'Saving...'
-                  : isImmediateStock
-                    ? 'Save Stock Purchase'
-                    : 'Save Purchase Order'}
+                  : isEditing
+                    ? 'Save Changes'
+                    : isImmediateStock
+                      ? 'Save Stock Purchase'
+                      : 'Save Purchase Order'}
               </button>
             </div>
           </form>
