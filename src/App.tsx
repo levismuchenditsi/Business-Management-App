@@ -138,6 +138,33 @@ export default function App() {
   const [purchaseForPayment, setPurchaseForPayment] = useState<StockPurchase | null>(null);
 
   const storageStatus = useOfflineAndStorage();
+  const autoReloadTriggeredRef = useRef(false);
+
+  const hasOpenForm =
+    saleModalOpen ||
+    purchaseModalOpen ||
+    expenseModalOpen ||
+    productModalOpen ||
+    saleForPayment !== null ||
+    returnModalOpen ||
+    adjustmentModalOpen ||
+    stockCountModalOpen ||
+    purchaseForPayment !== null ||
+    categoriesModalOpen;
+
+  const { needsRefreshForUpdate, applyUpdate } = storageStatus;
+
+  useEffect(() => {
+    if (!needsRefreshForUpdate || hasOpenForm || autoReloadTriggeredRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (autoReloadTriggeredRef.current) return;
+      autoReloadTriggeredRef.current = true;
+      void applyUpdate();
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [needsRefreshForUpdate, applyUpdate, hasOpenForm]);
 
   const products = useLiveQuery(() => db.products.toArray(), [], []);
   const purchases = useLiveQuery(() => db.purchases.toArray(), [], []);
@@ -717,6 +744,21 @@ export default function App() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
+            </div>
+          )}
+
+          {storageStatus.needsRefreshForUpdate && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 text-xs">
+              <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                New version ready
+              </span>
+              <button
+                type="button"
+                onClick={() => void storageStatus.applyUpdate()}
+                className="min-h-[36px] rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 transition"
+              >
+                Reload
+              </button>
             </div>
           )}
 

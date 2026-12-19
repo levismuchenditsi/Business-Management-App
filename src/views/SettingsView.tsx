@@ -146,6 +146,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [reserveSaved, setReserveSaved] = useState(false);
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
+  const [confirmRepair, setConfirmRepair] = useState(false);
+  const [repairing, setRepairing] = useState(false);
 
   const notificationsSupported =
     typeof window !== 'undefined' && typeof Notification !== 'undefined';
@@ -167,6 +169,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }).format(parsed);
     return `${formatted} EAT`;
   }, []);
+
+  const lastCheckedLabel = useMemo(() => {
+    if (!storageStatus.lastUpdateCheckAt) return 'Not checked yet';
+    const parsed = new Date(storageStatus.lastUpdateCheckAt);
+    if (Number.isNaN(parsed.getTime())) return '—';
+    const formatted = new Intl.DateTimeFormat('en-KE', {
+      timeZone: 'Africa/Nairobi',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(parsed);
+    return `${formatted} EAT`;
+  }, [storageStatus.lastUpdateCheckAt]);
+
+  const handleConfirmRepair = async () => {
+    setRepairing(true);
+    await storageStatus.repairAppFiles();
+  };
 
   const handleCheckForUpdates = async () => {
     setUpdateCheckMessage(null);
@@ -594,25 +617,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0B1528] px-4 py-3 text-xs">
-          <div>
-            <div className="text-slate-500 dark:text-slate-400">App version</div>
-            <div className="mt-0.5 font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-              {appVersionLabel}
+          <div className="space-y-1">
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">App version</div>
+              <div className="mt-0.5 font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                {appVersionLabel}
+              </div>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Last checked:{' '}
+              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                {lastCheckedLabel}
+              </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={storageStatus.isCheckingForUpdates}
-            onClick={() => void handleCheckForUpdates()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${storageStatus.isCheckingForUpdates ? 'animate-spin' : ''}`}
-            />
-            <span>{storageStatus.isCheckingForUpdates ? 'Checking...' : 'Check for updates'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={storageStatus.isCheckingForUpdates}
+              onClick={() => void handleCheckForUpdates()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${storageStatus.isCheckingForUpdates ? 'animate-spin' : ''}`}
+              />
+              <span>{storageStatus.isCheckingForUpdates ? 'Checking...' : 'Check for updates'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={repairing}
+              onClick={() => setConfirmRepair(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111E36] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-50 whitespace-nowrap"
+            >
+              <span>Repair app files (keeps your data)</span>
+            </button>
+          </div>
         </div>
+
+        {confirmRepair && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 space-y-3 text-xs">
+            <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
+              This refreshes the app&apos;s files. Your records are not deleted. Export a backup
+              first if you haven&apos;t recently.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={repairing}
+                onClick={() => setConfirmRepair(false)}
+                className="min-h-[36px] rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-[#111E36] px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={repairing}
+                onClick={() => void handleConfirmRepair()}
+                className="min-h-[36px] rounded-lg bg-[#0B1528] dark:bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {repairing ? 'Repairing...' : 'Continue'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {updateCheckMessage && !storageStatus.needsRefreshForUpdate && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1528] px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200">
@@ -623,14 +692,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {storageStatus.needsRefreshForUpdate && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 px-4 py-3">
             <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
-              New version ready. Tap to reload
+              New version ready
             </span>
             <button
               type="button"
               onClick={() => void storageStatus.applyUpdate()}
               className="min-h-[36px] rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 transition"
             >
-              Reload &amp; Apply
+              Reload
             </button>
           </div>
         )}

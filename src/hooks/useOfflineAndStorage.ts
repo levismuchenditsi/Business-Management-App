@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 
 export type OfflineCacheState = 'checking' | 'ready' | 'unsupported';
@@ -19,11 +19,15 @@ export interface StorageStatus {
   cachedAssetsCount: number;
   needsRefreshForUpdate: boolean;
   isCheckingForUpdates: boolean;
+  lastUpdateCheckAt: string | null;
   requestPersistentStorage: () => Promise<boolean>;
   checkForUpdates: () => Promise<UpdateCheckResult>;
   applyUpdate: () => Promise<void>;
+  repairAppFiles: () => Promise<void>;
   refreshCacheCheck: () => Promise<void>;
 }
+
+const TEN_MINUTES_MS = 10 * 60 * 1000;
 
 export function useOfflineAndStorage(): StorageStatus {
   const [isOnline, setIsOnline] = useState(
@@ -36,6 +40,8 @@ export function useOfflineAndStorage(): StorageStatus {
   const [cachedAssetsCount, setCachedAssetsCount] = useState<number>(0);
   const [needsRefreshForUpdate, setNeedsRefreshForUpdate] = useState(false);
   const [isCheckingForUpdates, setIsCheckingForUpdates] = useState(false);
+  const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState<string | null>(null);
+  const silentCheckInFlightRef = useRef(false);
   const [updateSWFn, setUpdateSWFn] = useState<((reloadPage?: boolean) => Promise<void>) | null>(
     null
   );
@@ -102,6 +108,32 @@ export function useOfflineAndStorage(): StorageStatus {
     }
   }, [inspectCacheAndStorage]);
 
+  const runSilentUpdateCheck = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return;
+    }
+    if (!navigator.onLine || silentCheckInFlightRef.current) {
+      return;
+    }
+    silentCheckInFlightRef.current = true;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) return;
+      if (reg.waiting) {
+        setNeedsRefreshForUpdate(true);
+      }
+      await reg.update();
+      setLastUpdateCheckAt(new Date().toISOString());
+      if (reg.waiting) {
+        setNeedsRefreshForUpdate(true);
+      }
+    } catch {
+      // Silent when offline or when update check fails
+    } finally {
+      silentCheckInFlightRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -125,6 +157,8 @@ export function useOfflineAndStorage(): StorageStatus {
     }
 
     let removeControllerListener: (() => void) | undefined;
+    let removeVisibilityListener: (() => void) | undefined;
+    let updateIntervalId: number | undefined;
 
     if ('serviceWorker' in navigator) {
       const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
@@ -157,6 +191,7 @@ export function useOfflineAndStorage(): StorageStatus {
             setOfflineCacheState('ready');
           }
           void inspectCacheAndStorage();
+          void runSilentUpdateCheck();
         },
         onRegisterError() {
           setOfflineCacheState('unsupported');
@@ -171,8 +206,22 @@ export function useOfflineAndStorage(): StorageStatus {
           }
           setOfflineCacheState('ready');
           void inspectCacheAndStorage();
+          void runSilentUpdateCheck();
         })
         .catch(() => {});
+
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          void runSilentUpdateCheck();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      removeVisibilityListener = () =>
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+
+      updateIntervalId = window.setInterval(() => {
+        void runSilentUpdateCheck();
+      }, TEN_MINUTES_MS);
     } else {
       setOfflineCacheState('unsupported');
     }
@@ -183,8 +232,12 @@ export function useOfflineAndStorage(): StorageStatus {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       removeControllerListener?.();
+      removeVisibilityListener?.();
+      if (updateIntervalId !== undefined) {
+        window.clearInterval(updateIntervalId);
+      }
     };
-  }, [inspectCacheAndStorage]);
+  }, [inspectCacheAndStorage, runSilentUpdateCheck]);
 
   const checkForUpdates = useCallback(async (): Promise<UpdateCheckResult> => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -209,6 +262,7 @@ export function useOfflineAndStorage(): StorageStatus {
       }
 
       if (reg.waiting) {
+        setLastUpdateCheckAt(new Date().toISOString());
         setNeedsRefreshForUpdate(true);
         return 'update_ready';
       }
@@ -252,6 +306,7 @@ export function useOfflineAndStorage(): StorageStatus {
 
       try {
         await reg.update();
+        setLastUpdateCheckAt(new Date().toISOString());
       } finally {
         reg.removeEventListener('updatefound', onUpdateFound);
       }
@@ -312,6 +367,29 @@ export function useOfflineAndStorage(): StorageStatus {
     window.location.reload();
   }, [updateSWFn]);
 
+  const repairAppFiles = useCallback(async () => {
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.map((reg) => reg.unregister().catch(() => false)));
+      }
+    } catch {
+      // Proceed to clear caches and reload
+    }
+
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const cacheNames = await caches.keys();
+        await Promise.all(cacheNames.map((name) => caches.delete(name).catch(() => false)));
+      }
+    } catch {
+      // Proceed to reload
+    }
+
+    // Reload without touching IndexedDB, localStorage, or any business data
+    window.location.reload();
+  }, []);
+
   return {
     isPersisted,
     usageBytes,
@@ -321,9 +399,11 @@ export function useOfflineAndStorage(): StorageStatus {
     cachedAssetsCount,
     needsRefreshForUpdate,
     isCheckingForUpdates,
+    lastUpdateCheckAt,
     requestPersistentStorage,
     checkForUpdates,
     applyUpdate,
+    repairAppFiles,
     refreshCacheCheck: inspectCacheAndStorage,
   };
 }
